@@ -1756,6 +1756,13 @@ class TestPrOpsCommitPush(unittest.TestCase):
                 self.assertTrue(json.loads(stdout)["ok"])
 
 
+    def test_ops_22_nul_path_list_rejects_replacement_char_fail_closed(self) -> None:
+        """OPS-22: 不正 UTF-8 由来の置換文字を含むステージパスを照合せず fail-closed で拒否する。"""
+        with self.assertRaises(pr_ops.PrOpsError) as ctx:
+            pr_ops._parse_nul_path_list('legacy"' + chr(0xFFFD) + '.md' + chr(0))
+        self.assertEqual(ctx.exception.code, "undecodable_git_path")
+
+
 class TestPrOpsControlChars(unittest.TestCase):
     """想定外 ASCII 制御文字・単独 CR の検出・許容仕様 (CTRL-01〜CTRL-06) を検証する。"""
 

@@ -1236,5 +1236,64 @@ class TestInvariantGate(unittest.TestCase):
         self.assertIn("[REDACTED]", sanitized)
 
 
+    def test_INV_25_private_key_marker_constant_does_not_mask_following_removals(self) -> None:
+        """INV-25: 鍵マーカーの文字列定数削除で後続の無関係な削除行を隠さない。"""
+        begin = "-----BEGIN PRIVATE KEY-----"
+        diff_text = (
+            "diff --git a/config.py b/config.py\n"
+            "--- a/config.py\n"
+            "+++ b/config.py\n"
+            "@@ -1,2 +1,1 @@\n"
+            f"-KEY_BEGIN = \"{begin}\"\n"
+            "-verify_security_policy()\n"
+        )
+        rule = gate.RuleItem(
+            key="r1",
+            source_file="AGENTS.md",
+            start_line=1,
+            end_line=1,
+            heading="Secrets",
+            text="Do not leak secrets.",
+            instructions="Does the diff leak secrets?",
+            matched_files=["config.py"],
+        )
+
+        payload = gate.build_decisions_payload("octo/repo", ["config.py"], diff_text, [rule])
+        sanitized = payload["input"][1]["text"]
+
+        self.assertIn("verify_security_policy()", sanitized)
+        self.assertNotIn(begin, sanitized)
+
+    def test_INV_26_private_key_split_across_hunks_fails_closed(self) -> None:
+        """INV-26: 秘密鍵ブロックが差分 hunk をまたぐ場合は外部送信を fail-closed で止める。"""
+        begin = "-----BEGIN PRIVATE KEY-----"
+        end = "-----END PRIVATE KEY-----"
+        diff_text = (
+            "diff --git a/config.py b/config.py\n"
+            "--- a/config.py\n"
+            "+++ b/config.py\n"
+            "@@ -1,2 +1,1 @@\n"
+            f"-{begin}\n"
+            "-dGVzdA==\n"
+            "@@ -20,2 +20,1 @@\n"
+            "-bW9yZQ==\n"
+            f"-{end}\n"
+        )
+        rule = gate.RuleItem(
+            key="r1",
+            source_file="AGENTS.md",
+            start_line=1,
+            end_line=1,
+            heading="Secrets",
+            text="Do not leak secrets.",
+            instructions="Does the diff leak secrets?",
+            matched_files=["config.py"],
+        )
+
+        with self.assertRaises(gate.GateError) as ctx:
+            gate.build_decisions_payload("octo/repo", ["config.py"], diff_text, [rule])
+        self.assertEqual(ctx.exception.code, "unterminated_private_key_block")
+
+
 if __name__ == "__main__":
     unittest.main()

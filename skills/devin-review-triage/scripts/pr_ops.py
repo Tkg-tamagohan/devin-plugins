@@ -1816,7 +1816,14 @@ def _staged_name_only_z_command() -> list[str]:
 
 
 def _parse_nul_path_list(output: str) -> set[str]:
-    return {part for part in output.split("\x00") if part}
+    parts = {part for part in output.split(chr(0)) if part}
+    if any("�" in part for part in parts):
+        raise PrOpsError(
+            "undecodable_git_path",
+            "Git が返したパスを UTF-8 として確定できないため中断しました。該当ファイル名を UTF-8 へ変更してください。",
+        )
+    return parts
+
 
 
 @contextmanager

@@ -917,6 +917,10 @@ PRIVATE_KEY_FOOTER_RE = re.compile(
 )
 
 
+PRIVATE_KEY_HEADER_LINE_RE = re.compile(
+    r"^\s*-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?:\s+BLOCK)?-----\s*$"
+)
+
 def _split_diff_line_ending(line: str) -> tuple[str, str]:
     cr = chr(13)
     lf = chr(10)
@@ -937,12 +941,13 @@ def mask_diff_text_preserving_line_types(diff_text: str) -> str:
 
     for raw_line in diff_text.splitlines(keepends=True):
         content, ending = _split_diff_line_ending(raw_line)
-        if content.startswith("diff --git "):
-            in_hunk = False
-            key_stream = None
-        elif content.startswith("@@ "):
-            in_hunk = True
-            key_stream = None
+        if content.startswith("diff --git ") or content.startswith("@@ "):
+            if key_stream is not None:
+                raise GateError(
+                    "unterminated_private_key_block",
+                    "秘密鍵ブロックが差分 hunk をまたぐため外部送信を中断しました。対象パスを分割して再実行してください。",
+                )
+            in_hunk = content.startswith("@@ ")
 
         prefix = content[:1]
         payload_text = content[1:] if in_hunk and prefix in {" ", "+", "-"} else content
@@ -964,7 +969,7 @@ def mask_diff_text_preserving_line_types(diff_text: str) -> str:
                     key_stream = None
                 continue
 
-        if in_hunk and prefix in {" ", "+", "-"} and decision_hygiene.PRIVATE_KEY_HEADER_RE.search(payload_text):
+        if in_hunk and prefix in {" ", "+", "-"} and PRIVATE_KEY_HEADER_LINE_RE.fullmatch(payload_text):
             key_stream = "new" if prefix == "+" else "old"
             output.append(prefix + "[REDACTED]" + ending)
             if PRIVATE_KEY_FOOTER_RE.search(payload_text):
@@ -973,6 +978,11 @@ def mask_diff_text_preserving_line_types(diff_text: str) -> str:
 
         output.append(masked_line)
 
+    if key_stream is not None:
+        raise GateError(
+            "unterminated_private_key_block",
+            "秘密鍵ブロックの終了行を差分内で特定できないため外部送信を中断しました。対象パスを分割して再実行してください。",
+        )
     return "".join(output)
 
 
