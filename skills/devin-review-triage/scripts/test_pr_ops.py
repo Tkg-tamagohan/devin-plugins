@@ -906,7 +906,7 @@ class TestPrOpsApplyTriage(unittest.TestCase):
                 query = payload.get("query") or ""
                 if "addPullRequestReviewThreadReply" in query:
                     mutations.append("reply")
-                    return pr_ops.CmdResult(0, json.dumps({"data": {"addPullRequestReviewThreadReply": {"comment": {"id": "C1"}}}}), "")
+                    return pr_ops.CmdResult(0, json.dumps({"data": {"addPullRequestReviewThreadReply": {"comment": {"id": "C1", "body": (payload.get("variables") or {}).get("body")}}}}), "")
                 if "resolveReviewThread" in query:
                     mutations.append("resolve")
                     return pr_ops.CmdResult(0, json.dumps({"data": {"resolveReviewThread": {"thread": {"id": "PRRT_12345678", "isResolved": True}}}}), "")
@@ -1965,6 +1965,66 @@ class TestPrOpsCommitPush(unittest.TestCase):
             self.assertIn("write_verification_failed", stderr)
             self.assertFalse(resolve_called)
 
+    def test_ops_27_apply_triage_rejects_reply_write_response_without_body(self) -> None:
+        """OPS-27: スレッド返信応答に本文がない場合は Resolve 前に中断する。"""
+        resolve_called = False
+
+        def fake_runner(cmd: list[str], cwd: Path, input_text: str | None) -> pr_ops.CmdResult:
+            nonlocal resolve_called
+            if cmd[:4] == ["git", "remote", "get-url", "origin"]:
+                return pr_ops.CmdResult(0, "https://github.com/octo/repo.git\n", "")
+            if cmd[:3] == ["gh", "pr", "view"]:
+                return pr_ops.CmdResult(
+                    0,
+                    json.dumps({"headRefOid": "1234567890abcdef", "body": "", "comments": [], "reviews": []}),
+                    "",
+                )
+            if cmd[:3] == ["gh", "api", "graphql"]:
+                payload = json.loads(input_text or "{}")
+                query = payload.get("query") or ""
+                if "addPullRequestReviewThreadReply" in query:
+                    return pr_ops.CmdResult(
+                        0,
+                        json.dumps({"data": {"addPullRequestReviewThreadReply": {"comment": {"id": "C1"}}}}),
+                        "",
+                    )
+                if "resolveReviewThread" in query:
+                    resolve_called = True
+                    return pr_ops.CmdResult(0, json.dumps({"data": {"resolveReviewThread": {"thread": {"isResolved": True}}}}), "")
+                if "reviewThreads" in query:
+                    return pr_ops.CmdResult(
+                        0,
+                        json.dumps(
+                            {
+                                "data": {
+                                    "repository": {
+                                        "pullRequest": {
+                                            "headRefOid": "1234567890abcdef",
+                                            "reviewThreads": {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": [{"id": "PRRT_target"}]},
+                                        }
+                                    }
+                                }
+                            }
+                        ),
+                        "",
+                    )
+            raise AssertionError(f"Unexpected command: {cmd}")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            plan_path = Path(tmp) / "plan.json"
+            plan_path.write_text(
+                json.dumps({"replies": [{"thread_id": "PRRT_target", "body": "正しい本文", "resolve": True}]}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            code, _stdout, stderr = _run_cli_capture(
+                ["apply-triage", "--pr", "6", "--cwd", tmp, "--plan", str(plan_path), "--commit-sha", "1234567890abcdef"],
+                runner=fake_runner,
+            )
+
+            self.assertEqual(code, 2)
+            self.assertIn("write_verification_failed", stderr)
+            self.assertFalse(resolve_called)
+
 
 class TestPrOpsControlChars(unittest.TestCase):
     """想定外 ASCII 制御文字・単独 CR の検出・許容仕様 (CTRL-01〜CTRL-06) を検証する。"""
@@ -2596,7 +2656,7 @@ class TestPrOpsHardening(unittest.TestCase):
                     payload = json.loads(input_text or "{}")
                     q = payload.get("query") or ""
                     if "addPullRequestReviewThreadReply" in q:
-                        return pr_ops.CmdResult(0, json.dumps({"data": {"addPullRequestReviewThreadReply": {"comment": {"id": "C1"}}}}), "")
+                        return pr_ops.CmdResult(0, json.dumps({"data": {"addPullRequestReviewThreadReply": {"comment": {"id": "C1", "body": (payload.get("variables") or {}).get("body")}}}}), "")
                     if "resolveReviewThread" in q:
                         tid = (payload.get("variables") or {}).get("threadId")
                         return pr_ops.CmdResult(0, json.dumps({"data": {"resolveReviewThread": {"thread": {"id": tid, "isResolved": True}}}}), "")

@@ -1007,12 +1007,8 @@ def _find_private_key_line_indexes(
                 pos += 1
                 continue
 
-            armor_count = _count_private_key_armor_lines(entries, stream, pos + 1, end_pos)
-            if armor_count:
-                key_indexes.update(stream[pos : end_pos + 1])
-                pos = end_pos + 1
-            else:
-                pos += 1
+            key_indexes.update(stream[pos : end_pos + 1])
+            pos = end_pos + 1
 
     return key_indexes
 

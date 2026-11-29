@@ -1652,7 +1652,7 @@ def handle_apply_triage(args: argparse.Namespace, *, runner: CommandRunner) -> i
             raise PrOpsError("graphql_mutation_failed", f"スレッド返信に失敗しました ({tid}): {_mask(str(resp))}")
         written_comment = (((resp.get("data") or {}).get("addPullRequestReviewThreadReply") or {}).get("comment") or {})
         returned_body = written_comment.get("body") if isinstance(written_comment, dict) else None
-        if returned_body is not None and returned_body != item["body"]:
+        if not isinstance(returned_body, str) or returned_body != item["body"]:
             raise PrOpsError(
                 "write_verification_failed",
                 f"スレッド返信の書き込み結果が入力本文と一致しません ({tid})。",

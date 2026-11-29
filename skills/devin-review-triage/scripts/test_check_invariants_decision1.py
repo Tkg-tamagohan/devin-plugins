@@ -1444,6 +1444,40 @@ class TestInvariantGate(unittest.TestCase):
             gate.build_decisions_payload("octo/repo", ["first.py", "second.py"], diff_text, [rule])
         self.assertEqual(ctx.exception.code, "unterminated_private_key_block")
 
+    def test_INV_31_short_wrapped_private_key_body_is_masked(self) -> None:
+        """INV-31: 短い Base64 行へ折り返された秘密鍵本文も外部送信前にマスクする。"""
+        begin = "-----BEGIN PRIVATE KEY-----"
+        end = "-----END PRIVATE KEY-----"
+        bodies = ["AAAAaaaa", "BBBBbbbb", "CCCCcccc"]
+        diff_text = (
+            "diff --git a/key.pem b/key.pem\n"
+            "--- a/key.pem\n"
+            "+++ b/key.pem\n"
+            "@@ -1,5 +0,0 @@\n"
+            f"-{begin}\n"
+            + "".join(f"-{body}\n" for body in bodies)
+            + f"-{end}\n"
+        )
+        rule = gate.RuleItem(
+            key="r1",
+            source_file="AGENTS.md",
+            start_line=1,
+            end_line=1,
+            heading="Secrets",
+            text="Do not leak secrets.",
+            instructions="Does the diff leak secrets?",
+            matched_files=["key.pem"],
+        )
+
+        payload = gate.build_decisions_payload("octo/repo", ["key.pem"], diff_text, [rule])
+        block = payload["input"][1]["text"]
+        sanitized = block.split("```diff\n", 1)[1].rsplit("\n```", 1)[0]
+
+        for body in bodies:
+            self.assertNotIn(body, sanitized)
+        self.assertNotIn(begin, sanitized)
+        self.assertNotIn(end, sanitized)
+
 
 if __name__ == "__main__":
     unittest.main()
