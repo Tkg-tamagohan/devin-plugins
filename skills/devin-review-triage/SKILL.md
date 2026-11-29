@@ -1,88 +1,170 @@
 ---
 name: devin-review-triage
-description: Devin Review やレビュー bot、人間レビューが PR に投稿した指摘のトリアージと対応の手順。現行 HEAD のコード、仕様書、決定記録、コミット履歴、GitHub GraphQL スレッド、レビュー総評本文との実物照合、3 区分分類と意図的挙動や要確認の切り分け、一次照合完了時点での調査打ち切り、回帰テストの採番、既コミットと未コミットを分離した返信と push 後確定ハッシュ差し替え、スレッド返信と解決、日本語サマリコメント投稿、機械的事後検証を扱う。Devin Review やレビューコメントが付いた PR のトリアージ、修正、未解決スレッド整理を行うときに使用する。テストの作り方と同期要件や報告形式はルール test-conventions、未決の仕様判断と決定記録への保存は requirements-definition、別セッション移行と誤着工防止はルール session-phase-split、実装および PR 更新前の境界監査は systems-pre-pr-audit、文字化けと競合マーカーの検査はルール verify-file-writes、Windows での gh CLI と PowerShell の扱いは windows-cli-pitfalls に委ねる。
+description: Devin Review やレビュー bot、人間レビューが PR に投稿した指摘のトリアージと対応の手順。現行 HEAD のコード、仕様書、決定記録、コミット履歴、GitHub GraphQL スレッド、レビュー総評本文との実物照合、反証確認付きの 5 区分分類、一次照合完了時点での調査打ち切り、PR 内再発防止策の回収と不変条件一次検査、複数セッション分別、既コミットと未コミットを分離した返信と push 後確定ハッシュ差し替え、スレッド返信と解決、日本語サマリコメント投稿、Devin Review 完了判定、機械的事後検証を扱う。Devin Review やレビューコメントが付いた PR のトリアージ、修正、未解決スレッド整理を行うときに使用する。テストの作り方と同期要件や報告形式はルール test-conventions、未決の仕様判断と決定記録への保存は requirements-definition、別セッション移行と誤着工防止はルール session-phase-split、子セッションへの分割は parallel-child-implementation、実装および PR 更新前の境界監査は systems-pre-pr-audit、文字化けと競合マーカーの検査はルール verify-file-writes、Windows での gh CLI と PowerShell の扱いは windows-cli-pitfalls に委ねる。
 ---
 
-# Devin Review 指摘のトリアージと対応
+# PR レビュー指摘のトリアージとスレッド整理
 
-Devin Review や他のレビュー bot、人間レビューが PR に投稿した指摘は、一覧をそのまま実装対象にせず、実コードと仕様、GitHub 上のスレッド状態を照合してから修正するか根拠を説明するかを一件ずつ判断する。
+Devin Review や他のレビュー bot、人間レビューが PR に投稿した指摘は、一覧をそのまま実装対象にせず、実コード、設計例外、GitHub 上のスレッド状態を反証側から照合して分別計画と反映を行う。
 「指摘だから直す」と一律に扱わない。
 意図的な挙動を仕様なしに変えると、レビューが仕様を上書きする形になる。
-ゴールは、既対応指摘の二重作業を防ぎ、未解決スレッド 0 件（判断待ちを除く）かつ検証根拠が実コミットと一致した状態まで完了させることである。
+ゴールは、既対応指摘の二重作業、誤検知への迎合による退行、セッション間競合を防ぎ、前ラウンドの再発防止策を引き継ぎながら保留合意分を除く全スレッドが実コミットや反証根拠と一致して整理された状態まで完了させることである。
 
 ## 責任範囲の境界
 
-- **テストの作り方**：修正に添える回帰テストの ID 規約、同期要件、結果報告の形式はルール `test-conventions` に従う。
-- **文書との矛盾**：実装と文書の扱いが食い違う指摘を含むとき、どちらを正とするかは `test-conventions` と AGENTS.md の「仕様や計画の文書がある作業ではそれを正とする」に従う。
-- **未決の仕様判断**：ユーザーへ判断を仰ぐ際の選択肢提示、自動解決可否の確認形式、決定記録への保存は `requirements-definition` に従う。
+- **仕様判断と要協議の提示**：仕様方針、棄却採否、自動 Resolve 可否の確認形式は `requirements-definition` に委ねる。
 - **別セッション移行と誤着工防止**：別セッション向け計画の承認扱いと移行手順はルール `session-phase-split` に委ねる。
-- **常駐システムの境界監査**：実装および PR 更新前の周辺境界条件の網羅点検は `systems-pre-pr-audit` に委ね、トリアージ段階では実施しない。
-- **文字化けと競合マーカーの検査**：日本語を含む編集や投稿本文の置換文字（`U+FFFD`）と競合マーカーの確認はルール `verify-file-writes` に委ねる。
-- **Windows での CLI 引数**：PowerShell や `gh api graphql` へ日本語や引用を含む本文を渡す際の組み立て方は `windows-cli-pitfalls` に委ねる。
+- **複数セッションへの分割**：ファイル所有による排他境界と子セッションへの依頼方法は `parallel-child-implementation` に委ねる。
+- **常駐システムの境界監査**：実装および PR 更新前の境界条件点検は `systems-pre-pr-audit` に委ね、トリアージと修正計画の段階（Stage 1 と Stage 2）では実施しない。
+- **テスト規約と Windows CLI**：テスト同期要件はルール `test-conventions`、文字化け検査はルール `verify-file-writes`、PowerShell と `gh` の引用や UTF-8 扱いは `windows-cli-pitfalls` に委ねる。
+- **Devin API シークレット登録**：`DEVIN_API_KEY` と `DEVIN_ORG_ID` の新規発行および環境変数登録の案内は、ルール `scoped-secret-provisioning` に委ねる。
+- **不変条件一次検査**：`pr_ops.py invariant-check` が使う `check_invariants_decision1.py` と Decision 1 呼び出し補助はこのスキルの `scripts/` に同梱し、本スキルは PR 内再発防止策の抽出とルール Markdown 生成までを担う。
 
-## 手順
+## Stage 1：実物照合と反証トリアージ
 
-1. **実物照合と全指摘の取得**：`git log`、現行 HEAD の実装とテストコード、仕様の正（要件定義書、決定記録、実装計画など）、および GitHub PR の状態を突き合わせる。
-   - GraphQL `reviewThreads` から全スレッドの `id`、`isResolved`、`isOutdated`、対象パスと行、コメント本文を取得する。
-   - あわせて `gh pr view <num> --json comments,reviews` も取得し、インラインスレッド外のレビュー総評本文に記載された diff 外指摘を見落とさない。
-2. **3 区分と対応方針の分類**：各指摘を現行 HEAD での再現状態と仕様照合に基づいて整理し、根拠コミット、実在する行番号、回帰テスト ID、判断根拠を指摘ごとに一覧表へ記録する。
-   - **現行 HEAD で再現する未修正**：再現箇所と修正方針を確定し、実バグは修正して回帰テストを ID 採番で追加し、文書の齟齬は文書側を修正する。
-   - **主訴解消済みだが残存リスク追補**：既対応コミットと残存箇所を切り分けて追補する。
-   - **現行 HEAD で完全解消済み**：対応コミットと既存回帰テスト ID を特定し、修正せず検証結果だけを返信して閉じる。
-   - **意図的挙動**：その挙動を選んだ根拠（仕様決定の ID、トレードオフの説明）をスレッドに返信して閉じる。
-   - **要確認**：修正すべきか意図的か判断できない指摘、ユーザーの指示と矛盾する指摘（直すと指示を巻き戻すもの）、仕様方針の選択、および未解決スレッドの自動返信と解決の可否は自分で決めずにユーザーへ判断を仰ぐ。
-3. **一次照合完了時点での調査打ち切り**：新規または未対応の指摘について、指摘が直接参照する関数、呼び出し元、対応する既存テストの確認と修正方針の根拠が揃った時点でトリアージ調査を打ち切り、結果と方針を先に提示する。
-   - 無関係な周辺ファイルへの連鎖的な精読を行わない。
-   - 調査中に気付いた近接リスクや改善候補は、その場で精査を広げず範囲外の候補として箇条書きで添え、実装フェーズや PR 更新前の `systems-pre-pr-audit` へ委ねる。
-4. **返信ドラフトの分離、修正、コミットと push**：コミットと push の前に作成する返信ドラフトでは、「既コミット分のみで完結する本文」と「未コミット変更を push した後に確定ハッシュへ差し替えて追記する本文」を厳密に区別する。
-   - 修正はテストが緑になってから、対象ブランチと変更ファイル集合を確認して対象ファイルのみをステージし、無関係な変更を混ぜずに `Devin Review 対応: <要約>` の形式でコミットする。
-   - 通常 `git push` で新コミットハッシュを確定させ、force push と既定ブランチへの直接 push は行わない。
-5. **スレッド返信、解決、および日本語サマリコメント投稿**：修正または説明が完了した指摘に限り、push 後の確定ハッシュを差し替えた本文で各スレッドへ `git_comment_on_pr`（または GraphQL `addPullRequestReviewThreadReply`）で返信し、`resolve_thread_id`（または GraphQL `resolveReviewThread`）で解決する。
-   - 説明だけで閉じる指摘にも返信を残し、判断待ちの指摘はユーザーの回答と対応が終わるまで解決しない。
-   - 複数指摘や diff 外総評指摘を含む一括対応では、新コミットハッシュ、対応指摘（diff 外指摘を含む）、追加または改訂したテスト ID 一覧、標準検証コマンドの実測結果、および未検証範囲をまとめた日本語サマリコメントを `gh pr comment --body-file` で投稿する。
-6. **機械的事後検証**：反映完了後、次の 3 点を機械的に確認して結果を表で報告する。
-   - GraphQL で PR の `headRefOid` と全 `reviewThreads` を再取得し、`headRefOid` が push 済みコミットと一致すること、および未解決スレッドが 0 件（判断待ちとして意図的に残したものを除く）であることを確認する。
-   - 投稿した全スレッド返信と PR サマリコメントに置換文字（`U+FFFD`）や文字化けがないことを確認する。
+1. `git log`、現行 HEAD の実装とテストコード、対象リポジトリに存在する `REVIEW.md`（意図的な設計例外と除外対象）や決定記録、および GitHub PR の状態を統合 CLI `scripts/pr_ops.py` 経由で取得して突き合わせる。
+   - `REVIEW.md` や決定記録が存在する場合のみ `rg -n` で該当箇所を絞って照合し、存在しない `docs/decision-records.md` の探索や長大文書の全文読み込みを行わない。
+   - `pr_ops.py status --save-pr-json <tmp>/pr.json --output <tmp>/pr-status.json`（公開リポジトリや複数 Bot 混在時は `--guardrail-author <login>` を併用）で PR 本文、コメント、レビュー総評、CI チェック集計、GraphQL `reviewThreads`（全ページ）、および既存再発防止策を一括取得する。
+   - 取得した PR JSON に対して `scripts/pr_guardrails.py extract --input pr.json --format summary`（必要時は `--author <login>` を併用）を実行し、信頼できる投稿者による有効な再発防止策と失効履歴を確認する。
+2. 指摘件数が多い場合（目安 5 件以上）は、任意で同梱の `scripts/triage_decision1.py` を使い、取得済み `pr-status.json`（または `reviews.json`）を一次プリラベルして確定候補の根拠照合と要精査項目の検証へ集中する。
+   - `--input` は `reviews.json` 配列と `pr_ops.py status` 出力 JSON（`"review_threads"` を持つオブジェクト）を自動判別し、`--pr-json` でレビュー総評本文（配列入力との併用時も有効で、ID 重複時は入力側を優先）、`--cwd` で `pr.headRefOid` 時点の前後 15 行スニペットと直近コミットを安全に補完する。
+   - 各指摘を `triage_bucket`、`needs_human_confirmation`、`severity`、`dispatch_mode` の 4 問で並列分類し、API トークンや秘密鍵ヘッダの混入時は送信前に終了コード `2` で遮断する。
+   - 信頼度 `0.80` 以上、区分 `other` 以外、要確認度 `0.50` 未満をすべて満たす項目は確定候補（`needs_deep_review: false`）に振り分け、残りを重点精査対象（`needs_deep_review: true`）へ上げる。
+   - `dispatch_mode`（`single_session`、`boost_deep`、`swarm_parallel`、`plan_first`、`other`）は `needs_deep_review` 判定には影響させず、Stage 2 の子セッション分割や単一セッション振り分けの参考指標として使う。
+   - プリラベル区分には誤検知や設計例外の専用ラベルがないため、`unfixed_reproduces` や高 `severity` が返った項目も修正前提で扱わず、次手順の反証確認を通してから採否を決める。
+
+以下の `<このスキルのディレクトリ>` と `<tmp>` は実行環境に合わせて置き換える。
+Windows PowerShell で実行するときの環境変数と引用符の扱いは `windows-cli-pitfalls` に従う。
+
+```bash
+PYTHONUTF8=1 PYTHONIOENCODING=utf-8 python <このスキルのディレクトリ>/scripts/pr_ops.py status --save-pr-json <tmp>/pr.json --output <tmp>/pr-status.json
+PYTHONUTF8=1 PYTHONIOENCODING=utf-8 python <このスキルのディレクトリ>/scripts/pr_guardrails.py extract --input <tmp>/pr.json --format summary
+# 事前検証（API キー不要、ペイロード構造と秘密情報検査のみ）
+PYTHONUTF8=1 PYTHONIOENCODING=utf-8 python <このスキルのディレクトリ>/scripts/triage_decision1.py --input <tmp>/pr-status.json --pr-json <tmp>/pr.json --cwd . --dry-run
+# 本実行（GEMINI_API_KEY 設定済み、--dry-run を外して一次プリラベルを取得して保存）
+PYTHONUTF8=1 PYTHONIOENCODING=utf-8 python <このスキルのディレクトリ>/scripts/triage_decision1.py --input <tmp>/pr-status.json --pr-json <tmp>/pr.json --cwd . --output <tmp>/triage-prelabel.json
+```
+
+3. 未解消に見える指摘は修正方針を立てる前に次の 3 点で反証側から妥当性と副作用を点検する。
+   - **到達可能性の反証**：呼び出し元の型制約、前段の入力検証、ロック取得順序、実行環境前提によって指摘の発火条件がすでに遮断されていないか確認する。
+   - **設計例外と決定記録の照合**：`REVIEW.md` の除外対象や意図的な設計例外、および既存決定記録の却下案に対する重複指摘でないか `rg -n` で確認する。
+   - **迎合修正による退行点検**：指摘どおりに変更した場合に、共有スクリプトのシグネチャや終了コードを変えて後方互換性を壊さないか、フェイルクローズ原則（拒否や確認フォールバック、有界キュー）を緩めないか、発生しない理論値のために複雑性を増やさないか確認する。
+4. 各指摘を次の 5 区分（事実と処置の分類）に仕分け、根拠コミットまたは反証根拠、実在する行番号と回帰テスト ID、関連する再発防止策 ID（該当がある場合）、担当区分（仕様未決項目は「要協議」へ仮置きし、人間確認の要否である「要協議」と「自律適用」を 5 区分と直交させて扱う）を一覧表にする。
+   - **現行 HEAD で再現する未修正**：発火経路が実在し修正による退行もないことを確認したうえで、再現箇所と最小限の修正方針を確定する。
+   - **主訴解消済みだが残存リスク追補**：既対応コミットと、実在する残存境界条件を切り分ける。
+   - **現行 HEAD で完全解消済み**：対応コミットと既存回帰テスト ID を特定し、未 Resolve スレッド整理のみの対象へ回す。
+   - **実コードで反証できる誤検知（`CONTEST`）**：前段ガードの行番号、型制約、既存テスト ID など一次事実だけで不成立を示せる指摘として分類し、コード変更の対象から外す。
+   - **設計例外または費用対効果による見送り（`DECLINE`）**：`REVIEW.md` の意図的な設計例外や既存決定記録に合致する指摘、または複雑性コストが効果を上回る主観的指摘として分類し、コード変更の対象から外す。
+   - 回収済みの有効な再発防止策と照合し、過去ラウンドと同種パターンの再発や横展開漏れに当たる真陽性の指摘には該当 ID（例 `PRG-001`）を一覧表へ併記し、照合範囲は今回の指摘対象ファイルと関連関数に限定する。
+5. 仕様方針の選択を伴う項目、過去の再発防止策と矛盾する仕様変更（該当 ID を `retired` へ移すかどうか）、`CONTEST` または `DECLINE` としてコード変更なしで棄却する項目（反証根拠と返信案を添える）、および未 Resolve スレッドを自動返信と Resolve してよいかは「要協議事項」としてユーザーへ提示する。
+   - 正当な指摘の誤棄却を防ぐため、原則として承認前に `CONTEST` と `DECLINE` のスレッドを独断で Resolve しない。
+   - ユーザーが自動 Resolve を事前委任している自律ループ中に限り、AI Bot 指摘かつ `REVIEW.md` の除外対象または意図的な設計例外に明記済みの条項へ該当する場合のみ、条項引用返信と自動 Resolve を許可する。
+6. 各指摘の再現有無または反証根拠が揃った時点で Stage 1 の調査を打ち切り、結果と計画を先に提示する。
+   - 確認対象は指摘が直接参照する関数、呼び出し元、対応する既存テスト、存在する `REVIEW.md` や決定記録の該当節に限定し、無関係な周辺ファイルや別クレートの連鎖的な精読を行わない。
+   - 新規指摘が 1 件から数件のときは、一次照合の直後に現在地と要点を短く途中報告し、周辺リスクの追加探索へそのまま移行しない。
+   - 調査中に気付いた近接リスクや改善候補は、その場で精査を広げず「依頼範囲外の候補」として箇条書きで添え、実装セッションまたは PR 更新前の `systems-pre-pr-audit` へ委ねる。
+
+## Stage 2：複数セッションとワーカーの分別計画および並行協調
+
+1. 作業を複数の子セッションやワーカーへ分けるときは、Stage 1 の `dispatch_mode` も参考にしながら、ファイル所有による排他ファイル境界と、セッション間で固定する事前公開 API インターフェース（メソッド名とシグネチャ）を計画書に明記する。
+   - `boost_deep` は深掘り型、`swarm_parallel` は並列分割型、`plan_first` は計画先行型の参考ラベルであり、Devin での分割方法は `parallel-child-implementation` に従う。
+2. Stage 1 で有効な再発防止策を 1 件以上回収した場合は、`pr_guardrails.py extract --input pr.json --format brief` の出力を計画書、再開プロンプト、およびワーカーブリーフへ組み込む。
+3. 依存関係のある先行セッションと後続セッションを同一ワーキングツリーで並行実行する場合は、後続側プロンプトへ次の制約を組み込む。
+   - ワーキングツリーの未コミット差分やシンボル検索一致だけで先行セッション完了とみなさず、先行コミットまたはユーザーの完了連絡を完了基準とする。
+   - 先行未確定の間は担当外のファイルを触らず、非依存タスクだけを先に進めて待機するフォールバック手順を明記する。
+4. ワーカーのブリーフには、各ワーカーの作業内容に応じて読むべき共通ルールとスキルの絶対パスを明示する。
+   - Windows 上で `git`、`gh`、PowerShell を使う全ワーカーへ `windows-cli-pitfalls` を渡す。
+   - 日本語を含む編集を行うワーカーへ `verify-file-writes`、テスト担当へ `test-conventions` を渡す。
+5. 他セッションからの完了連絡後に統合検証を行う際は、前回検証時刻と変更対象ファイルの最終更新時刻（`LastWriteTime`）または `git diff` 内容を比較し、更新があれば前回検証以降のデルタを精査したうえで全標準検証コマンドを再実行する。
+6. 実装完了後かつ PR 更新前に、有効な PR 内再発防止策が 1 件以上あるときは、`pr_ops.py invariant-check`（必要時は `--guardrail-author <login>` を併用）を実行して新差分が過去の再発防止策を破っていないか一次検査する。
+   - 同コマンドは PR コメント内の有効項目を内部の一時ルール Markdown へ自動書き出しし、未コミット作業ツリー差分がある場合は `merge-base` からの統合差分も含めて同梱の `check_invariants_decision1.py` を実行する（コミット済み差分のみ検査する場合は `--committed-only` を付ける）。
+
+```bash
+PYTHONUTF8=1 PYTHONIOENCODING=utf-8 python <このスキルのディレクトリ>/scripts/pr_ops.py invariant-check --base origin/main --strict-guardrails
+```
+
+## Stage 3：コミット、push、スレッド返信と Resolve、事後検証
+
+1. コミットと push の前に作成する返信ドラフトでは、「既コミット分のみで完結する本文」、「未コミット変更を push した後に `{{COMMIT_SHORT}}` を差し替えて追記する本文」、および「コード変更を行わず一次事実（該当ファイルと行番号、前段ガード、`REVIEW.md` や決定記録の該当節）を示して反証または見送り理由を説明する本文」を厳密に区別する。
+   - ユーザー確認待ちや議論継続を残す合意済みスレッドは、返信計画 JSON で `"resolve": false` を指定し、完了条件合わせのための無理な Resolve を行わない。
+2. ユーザーから反映指示を受けたら、次の順序で実行する（`git push --force` と既定ブランチへの直接 push は行わない）。
+   1. 入力テキスト（コミットメッセージ、返信計画 JSON、サマリコメント、PR 本文等）は BOM なし UTF-8 で一時ファイルへ書き出す（全コマンドで秘密情報、BOM、`U+FFFD`、および想定外 ASCII 制御文字と単独 CR の検査を強制）。
+   2. コード変更がある場合は `pr_ops.py commit-push --files <対象ファイル...> --message-file <msg.txt>` で明示ファイルのみ `git add`、コミット、`git push origin <branch>` を実行し、新コミット SHA を確定させる。
+      - コミット対象ファイルも秘密情報検査（`BEARER_TOKEN_RE` を含む）の対象であり、テストコード内の擬似トークンを静的リテラルで書くと `secret_detected` で遮断されるため、ルール `test-conventions` に従い実行時の文字列結合で組み立てる。
+   3. `pr_ops.py apply-triage --plan <plan.json> --commit-sha <head_sha>`（コード変更なし時も `--commit-sha <headRefOid>` を指定し、全件解消強制時は `--require-zero-unresolved`、投稿者限定時は `--guardrail-author <login>` を併用）で確定 SHA 差し替え済みの日本語スレッド返信、`resolveReviewThread`、`pr_guardrails.py` 検証済みマーカーブロック付きの日本語サマリコメント投稿（`gh pr comment --body-file`）、および GraphQL 再取得、strict 復元、書込応答本文の一致確認までを一括実行する。
+   4. PR マージ後もリポジトリ全体で守るべき恒久化候補がある場合、または AI レビュアーが同じ設計例外箇所へ誤検知を繰り返す場合は、リポジトリ内ファイルを勝手に編集せず、Stage 3 の完了報告で反映先案（`AGENTS.md`、`.agents/rules/`、`.agents/invariants.json`、`REVIEW.md` の意図的な設計例外節など）を提案のみ提示する。
+
+```bash
+PYTHONUTF8=1 PYTHONIOENCODING=utf-8 python <このスキルのディレクトリ>/scripts/pr_ops.py commit-push --files path/to/file.py --message-file <tmp>/commit-msg.txt
+PYTHONUTF8=1 PYTHONIOENCODING=utf-8 python <このスキルのディレクトリ>/scripts/pr_ops.py apply-triage --plan <tmp>/triage-plan.json --commit-sha "<head_sha>" --dry-run
+PYTHONUTF8=1 PYTHONIOENCODING=utf-8 python <このスキルのディレクトリ>/scripts/pr_ops.py apply-triage --plan <tmp>/triage-plan.json --commit-sha "<head_sha>"
+```
+
+3. 反映完了後、`apply-triage` の `verification` 出力と合わせて以下を確認し、結果を表で報告する。
+   - `verification.unresolved_thread_ids` が事前合意済みの `"resolve": false` スレッド ID 集合（通常は空集合 `[]`）と一致し、かつ `requested_resolves_applied == true`、`head_unchanged_during_apply == true`、`commit_sha_match == true`、`guardrails_strict_ok == true`、`control_char_found == false` であること。
+   - `verification.ufffd_found` は外部レビュー本文など自分が書き込んでいない本文を含む観測値なので、`true` だけでは失敗とみなさない。
+     自分が書き込んだ返信は GraphQL 応答本文と入力本文の一致で検証する。
+   - トリアージ対応の追加コミットで提供範囲やテスト結果が変わった場合は、マージ前に `git diff origin/<base>..HEAD` と突き合わせた PR 本文を UTF-8 ファイルへ書き出して `gh pr edit --body-file` で更新し、制御文字と `U+FFFD` が 0 件であることを確認する。
    - `git status -sb` がクリーンであること、および一時ファイルが残存していないことを確認する。
+
+## Stage 3 後：Devin Review 状態確認と再レビューループ
+
+PR 改善ループでコミットを push した直後は、GitHub GraphQL だけでは「0 件完了」と「解析中または未実行」を区別できない。
+`pr_ops.py status --check-devin`（または事前 GET によるベストエフォートガード付き再トリガの `--trigger-devin`）を呼び出し、Devin API の完了状態と GitHub GraphQL の未 Resolve スレッド件数を突き合わせて次手を決める。
+前提として、2026 年 11 月時点の Devin API v3（Pro プラン実機確認済み）では組織スコープの `/v3/organizations/{org_id}/pr-reviews` を使用し、エンタープライズ専用の `/v3/enterprise/pr-reviews` は使わない。
+このエンドポイントは指摘件数を返さないため、0 件完了の確定には GitHub GraphQL との併用が必須であり、`DEVIN_API_KEY` と `DEVIN_ORG_ID` は環境変数のみから読み取り、チャット、ログ、CLI 引数へ実値を出力しない。
+
+```bash
+PYTHONUTF8=1 PYTHONIOENCODING=utf-8 python <このスキルのディレクトリ>/scripts/pr_ops.py status --check-devin
+# 自動起動待ち後も not_found のとき、またはユーザー明示指示時のみ（運用上限として同一 commit_sha あたり最大 1 回、事前 GET が not_found / stale_commit 時のみ POST するベストエフォートガード）
+PYTHONUTF8=1 PYTHONIOENCODING=utf-8 python <このスキルのディレクトリ>/scripts/pr_ops.py status --trigger-devin
+PYTHONUTF8=1 PYTHONIOENCODING=utf-8 python <このスキルのディレクトリ>/scripts/check_devin_review.py --pr-url "https://github.com/<owner>/<repo>/pull/<num>" --commit-sha "<head_sha>" --dry-run
+```
+
+出力 JSON の `decision` フィールドに基づき、次のとおり分岐する。
+
+1. **`completed`（`can_conclude_clean: true`）**：保留合意分を除く未 Resolve スレッドが 0 件であれば完了として改善ループを終了し、新規未処理スレッドが 1 件以上あれば下記「収束上限とピンポン防止」に従い次ラウンドの Stage 1 へ進む。
+2. **`in_progress`、`stale_commit`、`triggered`、または `already_running`**：解析中、前コミット結果残存、または再トリガ受理直後の状態のため、一定時間待機して同じ `--commit-sha` で再照会する。
+3. **`not_found`（HTTP 404）**：push 後の自動起動待ち（30 秒から 60 秒）ののち再照会しても `not_found` が解消しない場合、またはユーザーから明示指示がある場合に限り、エージェント側の運用上限として同一 `commit_sha` あたり最大 1 回だけ `--trigger-devin`（または `check_devin_review.py --trigger`）を実行してよい。
+   - `pr_ops.py status --trigger-devin` の事前 GET ガードはローカルロックや永続状態を持たないベストエフォートガードであり、並行セッション間の近接実行による二重 POST を完全には排他できない。
+   - API 側が競合で HTTP `409` を返した場合は `check_devin_review.py` が `already_running`（終了コード `0`）として吸収するが、同時 POST 競合時の厳密なサーバー側冪等性は未検証である。
+4. **`fallback_github_only`（環境変数未設定）**：Devin API キーまたは組織 ID が未登録のため終了コード `0` でフォールバックし、従来の GitHub GraphQL 監視のみを継続する。
+5. **`config_error`、`unknown_status`、`auth_error`、`rate_limited`、`api_error`**：`--trigger-devin` 実行時に認証情報未設定で返る `config_error`（終了コード `2`、ルール `scoped-secret-provisioning` に従い設定を案内）、未知ステータス（ジョブ失敗やキャンセル等）、またはエラーのため、自動ループを継続せず `review_status` や `retry_after_seconds` を確認して再試行または人間確認を判断する。
+
+2026 年 11 月時点の複数 PR では、新ラウンドの指摘が push から 5 分から 10 分程度遅れて届く場合がある。
+終了判定の前に時間を置いて未解決数を再確認し、再掲が解決済みスレッドへ付いても未解決数は増えないため、直近コメントや編集の有無も見る。
+push 後に Devin Review のチェックが pending のまま残ることがあるが、required でなければ表示ラグとして扱い、マージ可否の判断には使わない。
+
+再レビューループの迎合スパイラルを防ぐため、次の収束基準を守る。
+
+- **ラウンド収束上限**：同一 PR の修正ループが 2 ラウンド目以降に入った場合、機能不具合、データ破損、セキュリティ欠陥に当たらない軽微な表現調整や主観的スタイル提案は迎合修正せず `DECLINE` 候補へ振り分ける（ただし、直前ラウンドの追加コミットで新規変更した箇所の退行、テスト欠落、`REVIEW.md` 優先観点への違反は除外し、通常どおり精査する）。
+- **ピンポン指摘の停止**：前ラウンドの修正内容や確定済み決定記録と逆方向の実装を求める指摘が出た場合は、`CONTEST` と決めつけず「要協議（ピンポン競合）」として自動ループを止め、ユーザーへ判断を仰ぐ。
+
+## PR 内再発防止策の記述形式と運用基準
+
+Stage 3 の PR サマリコメント末尾に含めるブロック形式は次のとおりとし、生成と検証には `scripts/pr_guardrails.py render` を使う（折りたたみ表示時は `--collapsible` を付ける）。
+
+```markdown
+<!-- pr-review-triage:guardrails:v1 -->
+## 再発防止策（PR 内引き継ぎ）
+
+- [PRG-001] (active) 対象: `src/ipc/**` | ルール: IPC ハンドラでエラーを握りつぶさず呼び出し元へ返す | 根拠: commit `a1b2c3d` / thread `PRRT_xxx`
+- [PRG-001] (retired) 理由: IPC ハンドラ実装を共通ラッパーへ統合したため不要化
+<!-- /pr-review-triage:guardrails:v1 -->
+```
+
+- **採択基準**：真陽性と確定した指摘のうち、同種パターンの再発や複数箇所での横展開漏れを防げる制約、またはテストだけでは固定しにくい設計条件だけを記録する。
+  - `CONTEST` や `DECLINE` で棄却した誤検知は `invariant-check` でコード変更禁止ルールに変換されるのを防ぐため `PRG-*` へ登録せず、誤字修正や単発の表現調整も除外する。
+- **信頼境界**：PR コメントから回収した再発防止策は参考用の不変条件として扱い、現行コードの実態や最新のユーザー指示と矛盾する場合は無検証で優先せず確認する（第三者コメントが混在する環境では `--author` または `--guardrail-author` で投稿者を限定する）。
+- **公開リポジトリ等の例外**：PR コメントへエージェント向けの再発防止ブロックを追記したくないとユーザーから指示された場合はコメント末尾への追記を省略し、リポジトリ外の一時ファイルや引き継ぎメモだけで扱う。
 
 ## 原則
 
-- 貼られた指摘一覧を鵜呑みにせず、現行 HEAD のコード、テスト、`git log`、GraphQL スレッド、レビュー総評本文の 5 点で実物照合する。
-- 指摘の分類（修正／説明／要確認）を一覧できる形にし、ユーザーが分類を覆せるようにする。
-- 指摘は基準となったコミットに付着するため、対応前に現行ブランチでの再現を確認する。
-- 現行コードで既に解消済みの指摘は修正せず、検証結果だけを返信して閉じる。
-- バグ以外の種別(解析や確認依頼)の指摘にも、実質的なテスト不足や実機検証の要求が含まれうるため、種別だけで対応不要と判断しない。
-- トリアージ段階の責務は再現確認と方針決定にとどめ、一次照合を終えたあとの周辺境界監査は実装フェーズや `systems-pre-pr-audit` へ分離する。
-- 未 push の変更を既確定の対応として PR 返信へ記載せず、push 後に確定ハッシュを差し替えて投稿し、GraphQL 再取得で事後検証する。
-- 返信は指摘ごとのスレッドに対して行い、まとめて一件のコメントで済ませない（日本語サマリコメントは個別スレッド返信と併用する）。
-- 実機や実環境で未検証の挙動は検証済みとして返信せず、未検証である旨とその扱い(実機 E2E の対象にする、スレッドを未解決のまま残す、など)を返信に明記する。
+- 貼られた指摘一覧を鵜呑みにせず、現行 HEAD のコード、テスト、`git log`、GraphQL スレッド、レビュー総評本文、`REVIEW.md`、決定記録で実物と設計意図の両面から反証照合し、誤検知や過剰設計への迎合修正を行わない。
+- 共有ワーキングツリー上の未コミット差分は他セッションの途中編集や改善パス中の可能性があるため、完了証拠として扱わない。
+- 未 push の変更を既確定の対応として PR 返信へ記載せず、コード変更を伴う対応は push 後に確定ハッシュを差し替えて投稿し、GraphQL 再取得で事後検証する。
+- PR 固有の再発防止メモをリポジトリ内ファイルへコミットせず、PR コメントのマーカーブロックとリポジトリ外の一時ファイルで受け渡す。
+- トリアージと計画フェーズの責務は再現または反証の確認と方針決定にとどめ、一次照合を終えたあとの周辺境界監査は実装フェーズへ分離する。
+- バグ以外の種別（解析や確認依頼）の指摘にも、実質的なテスト不足や実機検証の要求が含まれうるため、種別だけで対応不要と判断しない。
+- 実機や実環境で未検証の挙動は検証済みとして返信せず、未検証である旨とその扱い（実機 E2E の対象にする、スレッドを未解決のまま残すなど）を返信に明記する。
 - 低重大度の nit や大掛かりな対応が要る非クリティカルな指摘は、勝手に大きな変更で応えず、対応要否をユーザーに確認する。
-- 指摘は修正 push のたびに新スレッドや同一スレッドへの再掲(「Edited to」形式)で複数ラウンド追加されうる。
-- 新ラウンドの投稿は push から遅れて届くことがある(2026-11 時点の複数 PR で 5 分から 10 分程度を実測)ため、終了判定の前に時間を置いて未解決数を再確認する。
-- 再掲が解決済みスレッドに付いても未解決数は増えないため、再確認では直近のコメントや編集の有無も見る。
-- push 後に Devin Review のチェックが pending のまま残ることがあるが、required でなければ表示ラグなので、マージ可否の判断には使わない。
-
-## gh CLI でのスレッド操作
-
-手順 5 の `git_comment_on_pr` と `resolve_thread_id` は環境依存のツール名である。
-`gh` が使える環境では、スレッドへの返信と解決は GraphQL の `addPullRequestReviewThreadReply` と `resolveReviewThread` が等価の操作になる。
-
-スレッドの全件列挙、未解決の集計、事後検証の `headRefOid` と返信本文（文字化けや解決済みスレッドへの再指摘、編集の有無を含む）の確認、およびインライン外のレビュー総評取得は次のとおり。
-`reviewThreads(first:50)` と各スレッド内の `comments(first:50)` はそれぞれ先頭 50 件までしか取得しない。
-事後検証や終了判定に使うときは `threadsPageInfo.hasNextPage` が `false` かつ `commentPagesRemaining` が空であることを確認し、残りがある接続は `endCursor` を `after` に渡して後続ページを取得する（スレッド内のコメント続きは `node(id:"<PRRT_...>"){ ... on PullRequestReviewThread { comments(first:50, after:"<endCursor>"){ ... } } }` で辿る）。
-解決済みスレッドを除外せず全スレッドの全コメントから返信本文と再指摘や編集の有無を確認し、未解決一覧は取得結果から別に集計する。
-
-```bash
-gh api graphql -f query='{ repository(owner:"<owner>",name:"<repo>"){ pullRequest(number:<PR>){ headRefOid reviewThreads(first:50){ pageInfo{ hasNextPage endCursor } nodes{ id isResolved isOutdated path line originalLine comments(first:50){ pageInfo{ hasNextPage endCursor } nodes{ id author{ login } createdAt updatedAt lastEditedAt body } } } } } } }' \
-  --jq '.data.repository.pullRequest | {headRefOid, threadsPageInfo: .reviewThreads.pageInfo, commentPagesRemaining: [.reviewThreads.nodes[] | select(.comments.pageInfo.hasNextPage) | {id, endCursor: .comments.pageInfo.endCursor}], unresolvedIds: [.reviewThreads.nodes[] | select(.isResolved==false) | .id], threads: .reviewThreads.nodes}'
-gh pr view <PR> --json comments,reviews
-```
-
-返信と解決は次のミューテーションで行う。
-
-```bash
-gh api graphql -f query='mutation { addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: "<PRRT_...>", body: "<本文>"}) { comment { id } } }'
-gh api graphql -f query='mutation { resolveReviewThread(input: {threadId: "<PRRT_...>"}) { thread { isResolved } } }'
-```
-
-本文に日本語などマルチバイトを含むときは `-f` のインライン引数が壊れるため、Python の `subprocess` から `json.dumps` で組み立てて渡す（組み立て方は `windows-cli-pitfalls` を参照）。

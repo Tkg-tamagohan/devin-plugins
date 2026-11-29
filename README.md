@@ -43,7 +43,7 @@ frontmatter の `description` に合う状況のセッションでのみ本文�
 | `concise-ui-copy` | UI 作成時に冗長なガイド文や不要なセカンダリラベルを排除し、レイアウトで関係を示しつつ必要な制約と影響だけを残す基準と書き換え例 |
 | `dev-server-foreground-shell` | Devin VM 上での開発サーバーの起動と維持 |
 | `devin-automations` | Devin Automations 運用の org 固有知見 — git 403 の公開経路フォールバック、自己 sleep、lite と net_policy、監査系の型 |
-| `devin-review-triage` | Devin Review やレビュー指摘の実物照合トリアージ、3 区分分類、未解決スレッド整理と事後検証の手順 |
+| `devin-review-triage` | Devin Review やレビュー指摘の実物照合と反証確認による 5 区分トリアージ、PR 内再発防止策の引き継ぎ、統合 PR 運用 CLI、Decision 1 一次プリラベル、未解決スレッド整理、Devin Review 状態確認と事後検証の手順 |
 | `github-actions-ci` | GitHub Actions で必須チェックを壊さないジョブスキップ、権限とロック固定、リリース前後検証、定期監査を設計または監査する手順 |
 | `japanese-tech-writing` | 日本語技術文書の文章規範と機械検査リンター |
 | `output-format-escalation` | 説明や調査の成果物の出力形式の選択(制約付き文章、図、インタラクティブ HTML) |
