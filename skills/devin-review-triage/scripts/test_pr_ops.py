@@ -1703,6 +1703,7 @@ class TestPrOpsControlChars(unittest.TestCase):
     """想定外 ASCII 制御文字・単独 CR の検出・許容仕様 (CTRL-01〜CTRL-06) を検証する。"""
 
     def test_ctrl_01_validate_text_hygiene_rejects_control_chars_and_allows_lf_tab_crlf(self) -> None:
+        """CTRL-01: 入力衛生検査が想定外制御文字を拒否し LF・タブ・CRLF を許容する。"""
         invalid_cases = [
             ("bel", "abc\x07def", "\x07", "U+0007"),
             ("bs", "abc\x08def", "\x08", "U+0008"),
@@ -1737,6 +1738,7 @@ class TestPrOpsControlChars(unittest.TestCase):
         self.assertEqual(cm_ufffd.exception.code, "replacement_char_detected")
 
     def test_ctrl_02_apply_triage_blocks_json_escaped_and_summary_file_control_chars(self) -> None:
+        """CTRL-02: apply-triage が JSON エスケープ済みおよびファイル由来の制御文字を遮断する。"""
         def fail_runner(cmd: list[str], cwd: Path, input_text: str | None) -> pr_ops.CmdResult:
             raise AssertionError(f"Validation failure must not invoke commands: {cmd}")
 
@@ -1784,6 +1786,7 @@ class TestPrOpsControlChars(unittest.TestCase):
                     self.assertIn(expected_u, err)
 
     def test_ctrl_03_apply_triage_verify_detects_control_chars_in_sources_and_threads(self) -> None:
+        """CTRL-03: apply-triage の事後検証が PR 本文・コメント・レビュー・スレッドの制御文字を検出する。"""
         def make_runner(
             *,
             pr_body: str = "",
@@ -1893,6 +1896,7 @@ class TestPrOpsControlChars(unittest.TestCase):
             self.assertFalse(out["verification"]["control_char_found"])
 
     def test_ctrl_04_status_reports_body_control_char_found_and_summary_warning(self) -> None:
+        """CTRL-04: status が PR 本文の制御文字検出フラグと summary 警告を出力する。"""
         def make_runner(pr_body: str):
             def fake_runner(cmd: list[str], cwd: Path, input_text: str | None) -> pr_ops.CmdResult:
                 if cmd[:4] == ["git", "remote", "get-url", "origin"]:
@@ -1966,6 +1970,7 @@ class TestPrOpsControlChars(unittest.TestCase):
             self.assertFalse(any(line.startswith("WARNING:") for line in stdout.splitlines()))
 
     def test_ctrl_05_commit_push_blocks_message_file_and_allows_staged_files_with_control_chars(self) -> None:
+        """CTRL-05: commit-push がコミットメッセージの制御文字を拒否し対象ファイル側の許容仕様を確認する。"""
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
             work, _ = _init_git_repo_with_bare_remote(tmp_dir, branch="feat/ctrl-check")
@@ -2037,6 +2042,7 @@ class TestPrOpsControlChars(unittest.TestCase):
             self.assertEqual(committed_bytes, fixture_bytes)
 
     def test_ctrl_06_invariant_check_pr_json_allows_control_chars(self) -> None:
+        """CTRL-06: invariant-check が PR JSON 内の制御文字を再発防止策抽出の対象外として扱う。"""
         observed_rules_text = ""
 
         def fake_runner(cmd: list[str], cwd: Path, input_text: str | None) -> pr_ops.CmdResult:
