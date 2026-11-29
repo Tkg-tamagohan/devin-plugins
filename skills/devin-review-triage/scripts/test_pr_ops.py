@@ -1698,6 +1698,63 @@ class TestPrOpsCommitPush(unittest.TestCase):
             ).stdout.splitlines()
             self.assertEqual(committed, ["app/[id]/page.tsx"])
 
+    def test_ops_20_commit_push_preflight_uses_root_relative_unquoted_paths(self) -> None:
+        """OPS-20: diff.relative と引用対象文字を含むパスでも事前検証が正規ファイルを拒否しない。"""
+        if os.name == "nt":
+            self.skipTest("Windows では二重引用符を含むファイル名を作れない")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            work, _bare = _init_git_repo_with_bare_remote(tmp_dir, branch="feat/pr-ops-test")
+            msg_file = tmp_dir / "commit_msg.txt"
+            msg_file.write_text("feat: quoted path\n", encoding="utf-8", newline="\n")
+            subprocess.run(["git", "-C", str(work), "config", "diff.relative", "true"], check=True, capture_output=True)
+            docs = work / "docs"
+            docs.mkdir()
+            (docs / 'a"b.md').write_text("quoted\n", encoding="utf-8", newline="\n")
+
+            code, stdout, stderr = _run_cli_capture(
+                [
+                    "commit-push",
+                    "--cwd",
+                    str(docs),
+                    "--files",
+                    'a"b.md',
+                    "--message-file",
+                    str(msg_file),
+                    "--no-push",
+                ]
+            )
+
+            self.assertEqual(code, 0, stderr)
+            self.assertTrue(json.loads(stdout)["ok"])
+
+    def test_ops_21_commit_push_uses_sanitized_pathspec_environment_for_real_add(self) -> None:
+        """OPS-21: GIT_GLOB_PATHSPECS / GIT_ICASE_PATHSPECS 設定下でも実 add が literal 指定と衝突しない。"""
+        for env_name in ("GIT_GLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"):
+            with self.subTest(env_name=env_name), tempfile.TemporaryDirectory() as tmp:
+                tmp_dir = Path(tmp)
+                work, _bare = _init_git_repo_with_bare_remote(tmp_dir, branch="feat/pr-ops-test")
+                msg_file = tmp_dir / "commit_msg.txt"
+                msg_file.write_text("feat: sanitized env\n", encoding="utf-8", newline="\n")
+                (work / "a.md").write_text("env\n", encoding="utf-8", newline="\n")
+
+                with mock.patch.dict(os.environ, {env_name: "1"}):
+                    code, stdout, stderr = _run_cli_capture(
+                        [
+                            "commit-push",
+                            "--cwd",
+                            str(work),
+                            "--files",
+                            "a.md",
+                            "--message-file",
+                            str(msg_file),
+                            "--no-push",
+                        ]
+                    )
+
+                self.assertEqual(code, 0, stderr)
+                self.assertTrue(json.loads(stdout)["ok"])
+
 
 class TestPrOpsControlChars(unittest.TestCase):
     """想定外 ASCII 制御文字・単独 CR の検出・許容仕様 (CTRL-01〜CTRL-06) を検証する。"""

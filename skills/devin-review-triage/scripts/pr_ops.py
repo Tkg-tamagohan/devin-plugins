@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 from dataclasses import dataclass
 import json
 import os
@@ -1800,6 +1801,34 @@ def _literal_git_add_command() -> list[str]:
     ]
 
 
+def _staged_name_only_z_command() -> list[str]:
+    return [
+        "git",
+        "-c",
+        "core.quotePath=false",
+        "diff",
+        "--cached",
+        "--no-renames",
+        "--no-relative",
+        "--name-only",
+        "-z",
+    ]
+
+
+def _parse_nul_path_list(output: str) -> set[str]:
+    return {part for part in output.split("\x00") if part}
+
+
+@contextmanager
+def _without_global_pathspec_env():
+    keys = ("GIT_GLOB_PATHSPECS", "GIT_ICASE_PATHSPECS")
+    removed = {key: os.environ.pop(key) for key in keys if key in os.environ}
+    try:
+        yield
+    finally:
+        os.environ.update(removed)
+
+
 def _verify_stage_result_with_temp_index(
     cwd: Path,
     runner: CommandRunner,
@@ -1829,7 +1858,7 @@ def _verify_stage_result_with_temp_index(
             )
 
         diff_res = _run_git_env(
-            ["git", "-c", "core.quotePath=false", "diff", "--cached", "--no-renames", "--name-only"],
+            _staged_name_only_z_command(),
             cwd,
             tmp_env,
         )
@@ -1839,11 +1868,7 @@ def _verify_stage_result_with_temp_index(
                 f"ステージ結果の事前検証に失敗しました: {_mask(diff_res.stderr.strip() or diff_res.stdout.strip())}",
             )
 
-    staged_after = {
-        line.strip().replace("\\", "/")
-        for line in diff_res.stdout.splitlines()
-        if line.strip()
-    }
+    staged_after = _parse_nul_path_list(diff_res.stdout)
     unexpected = sorted(staged_after - requested_norm)
     if unexpected:
         raise PrOpsError(
@@ -1901,16 +1926,12 @@ def handle_commit_push(args: argparse.Namespace, *, runner: CommandRunner) -> in
         for p in staged_files
     }
     cached_res = runner(
-        ["git", "-c", "core.quotePath=false", "diff", "--cached", "--no-renames", "--name-only"],
+        _staged_name_only_z_command(),
         cwd,
         None,
     )
     if cached_res.returncode == 0:
-        already_staged = {
-            line.strip().replace("\\", "/")
-            for line in cached_res.stdout.splitlines()
-            if line.strip()
-        }
+        already_staged = _parse_nul_path_list(cached_res.stdout)
         unexpected = sorted(already_staged - requested_norm)
         if unexpected:
             raise PrOpsError(
@@ -1935,7 +1956,8 @@ def handle_commit_push(args: argparse.Namespace, *, runner: CommandRunner) -> in
         return EXIT_OK
 
     _verify_stage_result_with_temp_index(cwd, runner, staged_files, requested_norm)
-    add_res = runner(_literal_git_add_command(), cwd, _literal_pathspec_input(staged_files))
+    with _without_global_pathspec_env():
+        add_res = runner(_literal_git_add_command(), cwd, _literal_pathspec_input(staged_files))
     if add_res.returncode != 0:
         raise PrOpsError("git_add_failed", f"git add に失敗しました: {_mask(add_res.stderr.strip() or add_res.stdout.strip())}")
 

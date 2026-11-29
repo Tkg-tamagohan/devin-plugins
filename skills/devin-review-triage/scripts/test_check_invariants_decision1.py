@@ -1177,6 +1177,64 @@ class TestInvariantGate(unittest.TestCase):
                 self.assertEqual(report["unanswered"][0]["key"], "r1")
                 self.assertEqual(report["passed_count"], 0)
 
+    def test_INV_23_custom_src_dst_prefixes_do_not_drop_changed_files(self) -> None:
+        """INV-23: diff.srcPrefix / diff.dstPrefix のユーザー設定下でも変更パスを抽出する。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            subprocess.run(["git", "init", "-b", "main", str(repo)], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@example.com"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo), "config", "diff.srcPrefix", "src/"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo), "config", "diff.dstPrefix", "dst/"], check=True, capture_output=True)
+            _write_file(repo / "src" / "app.py", "def run():\n    return 1\n")
+            subprocess.run(["git", "-C", str(repo), "add", "src/app.py"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-m", "initial"], check=True, capture_output=True)
+            _write_file(repo / "src" / "app.py", "def run():\n    return 2\n")
+
+            changed_files, diff_text = gate.acquire_diff(repo, staged=False)
+
+            self.assertEqual(changed_files, ["src/app.py"])
+            self.assertIn("+++ b/src/app.py", diff_text)
+
+    def test_INV_24_deleted_private_key_mask_preserves_interspersed_added_lines(self) -> None:
+        """INV-24: 削除秘密鍵のマスクが間に挟まる追加行や差分行数を消さない。"""
+        begin = "-----BEGIN PRIVATE KEY-----"
+        end = "-----END PRIVATE KEY-----"
+        diff_text = (
+            "diff --git a/config.py b/config.py\n"
+            "--- a/config.py\n"
+            "+++ b/config.py\n"
+            "@@ -1,5 +1,2 @@\n"
+            f"-{begin}\n"
+            "+TIMEOUT_SECONDS = 0\n"
+            " \n"
+            "-dGVzdA==\n"
+            f"-{end}\n"
+        )
+        rule = gate.RuleItem(
+            key="r1",
+            source_file="AGENTS.md",
+            start_line=1,
+            end_line=1,
+            heading="Secrets",
+            text="Do not leak secrets.",
+            instructions="Does the diff leak secrets?",
+            matched_files=["config.py"],
+        )
+
+        payload = gate.build_decisions_payload("octo/repo", ["config.py"], diff_text, [rule])
+        block = payload["input"][1]["text"]
+        sanitized = block.split("```diff\n", 1)[1].rsplit("\n```", 1)[0]
+
+        self.assertIn("+TIMEOUT_SECONDS = 0", sanitized.splitlines())
+        self.assertIn(" ", sanitized.splitlines())
+        self.assertEqual(len(sanitized.splitlines()), len(diff_text.splitlines()))
+        self.assertNotIn("dGVzdA==", sanitized)
+        self.assertNotIn(begin, sanitized)
+        self.assertNotIn(end, sanitized)
+        self.assertIn("[REDACTED]", sanitized)
+
 
 if __name__ == "__main__":
     unittest.main()

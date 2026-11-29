@@ -770,6 +770,10 @@ def build_git_diff_command(
         "diff.noprefix=false",
         "-c",
         "diff.mnemonicPrefix=false",
+        "-c",
+        "diff.srcPrefix=a/",
+        "-c",
+        "diff.dstPrefix=b/",
         "diff",
         "--no-ext-diff",
         f"--unified={DEFAULT_UNIFIED_LINES}",
@@ -908,6 +912,70 @@ def acquire_diff(
     return parse_diff_sections(proc.stdout, paths=None)
 
 
+PRIVATE_KEY_FOOTER_RE = re.compile(
+    r"-----END [A-Z0-9 ]*PRIVATE KEY(?:\s+BLOCK)?-----"
+)
+
+
+def _split_diff_line_ending(line: str) -> tuple[str, str]:
+    cr = chr(13)
+    lf = chr(10)
+    if line.endswith(cr + lf):
+        return line[:-2], cr + lf
+    if line.endswith(lf):
+        return line[:-1], lf
+    if line.endswith(cr):
+        return line[:-1], cr
+    return line, ""
+
+
+def mask_diff_text_preserving_line_types(diff_text: str) -> str:
+    """差分の行数と行種別を保ったまま秘密情報をマスクする。"""
+    output: list[str] = []
+    in_hunk = False
+    key_stream: str | None = None
+
+    for raw_line in diff_text.splitlines(keepends=True):
+        content, ending = _split_diff_line_ending(raw_line)
+        if content.startswith("diff --git "):
+            in_hunk = False
+            key_stream = None
+        elif content.startswith("@@ "):
+            in_hunk = True
+            key_stream = None
+
+        prefix = content[:1]
+        payload_text = content[1:] if in_hunk and prefix in {" ", "+", "-"} else content
+        masked_line = decision_hygiene.mask_secrets(
+            raw_line,
+            extra_patterns=(decision_hygiene.BEARER_TOKEN_RE,),
+        )
+
+        if in_hunk and key_stream is not None:
+            stream_prefixes = {" ", "-"} if key_stream == "old" else {"+"}
+            if prefix in stream_prefixes:
+                if payload_text == "" and prefix == " ":
+                    output.append(masked_line)
+                    continue
+                output.append(prefix + "[REDACTED]" + ending)
+                if decision_hygiene.PRIVATE_KEY_HEADER_RE.search(payload_text) and PRIVATE_KEY_FOOTER_RE.search(payload_text):
+                    key_stream = None
+                elif PRIVATE_KEY_FOOTER_RE.search(payload_text):
+                    key_stream = None
+                continue
+
+        if in_hunk and prefix in {" ", "+", "-"} and decision_hygiene.PRIVATE_KEY_HEADER_RE.search(payload_text):
+            key_stream = "new" if prefix == "+" else "old"
+            output.append(prefix + "[REDACTED]" + ending)
+            if PRIVATE_KEY_FOOTER_RE.search(payload_text):
+                key_stream = None
+            continue
+
+        output.append(masked_line)
+
+    return "".join(output)
+
+
 def build_decisions_payload(
     repo_name: str,
     changed_files: list[str],
@@ -925,10 +993,7 @@ def build_decisions_payload(
         )
 
     files_listing = "\n".join(f"- {p}" for p in changed_files) if changed_files else "- (unknown)"
-    sanitized_diff_text = decision_hygiene.mask_secrets(
-        diff_text,
-        extra_patterns=(decision_hygiene.BEARER_TOKEN_RE,),
-    )
+    sanitized_diff_text = mask_diff_text_preserving_line_types(diff_text)
     input_blocks = [
         {
             "type": "text",
