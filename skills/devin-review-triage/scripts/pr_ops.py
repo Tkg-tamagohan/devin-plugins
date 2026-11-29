@@ -247,6 +247,15 @@ class CmdResult:
     stderr: str
 
 
+@dataclass
+class CmdBytesResult:
+    """バイト列を保持する外部コマンド実行結果。"""
+
+    returncode: int
+    stdout: bytes
+    stderr: bytes
+
+
 CommandRunner = Callable[[list[str], Path, str | None], CmdResult]
 
 
@@ -1142,6 +1151,36 @@ def _run_git_env(
     return CmdResult(proc.returncode, proc.stdout or "", proc.stderr or "")
 
 
+def _run_git_bytes(
+    cmd: list[str],
+    cwd: Path,
+    env: dict[str, str] | None = None,
+    input_text: str | None = None,
+) -> CmdBytesResult:
+    """Git を stdout/stderr バイト列のまま実行する（パス厳密デコード用）。"""
+    input_bytes = input_text.encode("utf-8") if input_text is not None else None
+    proc = subprocess.run(
+        cmd,
+        cwd=str(cwd),
+        env=env,
+        input=input_bytes,
+        capture_output=True,
+        shell=False,
+    )
+    return CmdBytesResult(proc.returncode, proc.stdout or b"", proc.stderr or b"")
+
+
+def _decode_git_path_output(data: bytes) -> str:
+    """Git のパス出力を厳密に UTF-8 デコードし、不正バイト列なら fail-closed で拒否する。"""
+    try:
+        return data.decode("utf-8", errors="strict")
+    except UnicodeDecodeError as exc:
+        raise PrOpsError(
+            "undecodable_git_path",
+            "Git が返したパスが UTF-8 として不正なため中断しました。該当ファイル名を UTF-8 へ変更してください。",
+        ) from exc
+
+
 def _build_combined_worktree_diff(
     resolved_base_sha: str, cwd: Path, runner: CommandRunner
 ) -> tuple[str | None, list[str]]:
@@ -1611,6 +1650,13 @@ def handle_apply_triage(args: argparse.Namespace, *, runner: CommandRunner) -> i
         )
         if not isinstance(resp, dict) or resp.get("errors"):
             raise PrOpsError("graphql_mutation_failed", f"スレッド返信に失敗しました ({tid}): {_mask(str(resp))}")
+        written_comment = (((resp.get("data") or {}).get("addPullRequestReviewThreadReply") or {}).get("comment") or {})
+        returned_body = written_comment.get("body") if isinstance(written_comment, dict) else None
+        if returned_body is not None and returned_body != item["body"]:
+            raise PrOpsError(
+                "write_verification_failed",
+                f"スレッド返信の書き込み結果が入力本文と一致しません ({tid})。",
+            )
         replied_ids.append(tid)
         if item["resolve"]:
             r_resp = _run_gh_json(
@@ -1712,7 +1758,6 @@ def handle_apply_triage(args: argparse.Namespace, *, runner: CommandRunner) -> i
         verification_ok = (
             guardrails_strict_ok
             and guardrails_posted_restored
-            and not ufffd_found
             and not control_char_found
             and (commit_match is not False)
             and head_unchanged
@@ -1816,13 +1861,7 @@ def _staged_name_only_z_command() -> list[str]:
 
 
 def _parse_nul_path_list(output: str) -> set[str]:
-    parts = {part for part in output.split(chr(0)) if part}
-    if any("�" in part for part in parts):
-        raise PrOpsError(
-            "undecodable_git_path",
-            "Git が返したパスを UTF-8 として確定できないため中断しました。該当ファイル名を UTF-8 へ変更してください。",
-        )
-    return parts
+    return {part for part in output.split(chr(0)) if part}
 
 
 
@@ -1864,18 +1903,19 @@ def _verify_stage_result_with_temp_index(
                 f"git add の事前検証に失敗しました: {_mask(add_res.stderr.strip() or add_res.stdout.strip())}",
             )
 
-        diff_res = _run_git_env(
+        diff_res = _run_git_bytes(
             _staged_name_only_z_command(),
             cwd,
             tmp_env,
         )
         if diff_res.returncode != 0:
+            detail = diff_res.stderr.decode("utf-8", errors="replace").strip()
             raise PrOpsError(
                 "git_index_verify_failed",
-                f"ステージ結果の事前検証に失敗しました: {_mask(diff_res.stderr.strip() or diff_res.stdout.strip())}",
+                f"ステージ結果の事前検証に失敗しました: {_mask(detail)}",
             )
 
-    staged_after = _parse_nul_path_list(diff_res.stdout)
+    staged_after = _parse_nul_path_list(_decode_git_path_output(diff_res.stdout))
     unexpected = sorted(staged_after - requested_norm)
     if unexpected:
         raise PrOpsError(
@@ -1932,13 +1972,12 @@ def handle_commit_push(args: argparse.Namespace, *, runner: CommandRunner) -> in
         posixpath.normpath((prefix + p.replace("\\", "/")).lstrip("/"))
         for p in staged_files
     }
-    cached_res = runner(
+    cached_res = _run_git_bytes(
         _staged_name_only_z_command(),
         cwd,
-        None,
     )
     if cached_res.returncode == 0:
-        already_staged = _parse_nul_path_list(cached_res.stdout)
+        already_staged = _parse_nul_path_list(_decode_git_path_output(cached_res.stdout))
         unexpected = sorted(already_staged - requested_norm)
         if unexpected:
             raise PrOpsError(

@@ -91,7 +91,7 @@ PYTHONUTF8=1 PYTHONIOENCODING=utf-8 python <このスキルのディレクトリ
    1. 入力テキスト（コミットメッセージ、返信計画 JSON、サマリコメント、PR 本文等）は BOM なし UTF-8 で一時ファイルへ書き出す（全コマンドで秘密情報、BOM、`U+FFFD`、および想定外 ASCII 制御文字と単独 CR の検査を強制）。
    2. コード変更がある場合は `pr_ops.py commit-push --files <対象ファイル...> --message-file <msg.txt>` で明示ファイルのみ `git add`、コミット、`git push origin <branch>` を実行し、新コミット SHA を確定させる。
       - コミット対象ファイルも秘密情報検査（`BEARER_TOKEN_RE` を含む）の対象であり、テストコード内の擬似トークンを静的リテラルで書くと `secret_detected` で遮断されるため、ルール `test-conventions` に従い実行時の文字列結合で組み立てる。
-   3. `pr_ops.py apply-triage --plan <plan.json> --commit-sha <head_sha>`（コード変更なし時も `--commit-sha <headRefOid>` を指定し、全件解消強制時は `--require-zero-unresolved`、投稿者限定時は `--guardrail-author <login>` を併用）で確定 SHA 差し替え済みの日本語スレッド返信、`resolveReviewThread`、`pr_guardrails.py` 検証済みマーカーブロック付きの日本語サマリコメント投稿（`gh pr comment --body-file`）、および GraphQL 再取得、strict 復元、`U+FFFD` 検証までを一括実行する。
+   3. `pr_ops.py apply-triage --plan <plan.json> --commit-sha <head_sha>`（コード変更なし時も `--commit-sha <headRefOid>` を指定し、全件解消強制時は `--require-zero-unresolved`、投稿者限定時は `--guardrail-author <login>` を併用）で確定 SHA 差し替え済みの日本語スレッド返信、`resolveReviewThread`、`pr_guardrails.py` 検証済みマーカーブロック付きの日本語サマリコメント投稿（`gh pr comment --body-file`）、および GraphQL 再取得、strict 復元、書込応答本文の一致確認までを一括実行する。
    4. PR マージ後もリポジトリ全体で守るべき恒久化候補がある場合、または AI レビュアーが同じ設計例外箇所へ誤検知を繰り返す場合は、リポジトリ内ファイルを勝手に編集せず、Stage 3 の完了報告で反映先案（`AGENTS.md`、`.agents/rules/`、`.agents/invariants.json`、`REVIEW.md` の意図的な設計例外節など）を提案のみ提示する。
 
 ```bash
@@ -101,7 +101,8 @@ PYTHONUTF8=1 PYTHONIOENCODING=utf-8 python <このスキルのディレクトリ
 ```
 
 3. 反映完了後、`apply-triage` の `verification` 出力と合わせて以下を確認し、結果を表で報告する。
-   - `verification.unresolved_thread_ids` が事前合意済みの `"resolve": false` スレッド ID 集合（通常は空集合 `[]`）と一致し、かつ `requested_resolves_applied == true`、`head_unchanged_during_apply == true`、`commit_sha_match == true`、`guardrails_strict_ok == true`、`ufffd_found == false`、`control_char_found == false` であること。
+   - `verification.unresolved_thread_ids` が事前合意済みの `"resolve": false` スレッド ID 集合（通常は空集合 `[]`）と一致し、かつ `requested_resolves_applied == true`、`head_unchanged_during_apply == true`、`commit_sha_match == true`、`guardrails_strict_ok == true`、`control_char_found == false` であること。
+   - `verification.ufffd_found` は外部レビュー本文など自分が書き込んでいない本文を含む観測値なので、`true` だけでは失敗とみなさない。自分が書き込んだ返信は GraphQL 応答本文と入力本文の一致で検証する。
    - トリアージ対応の追加コミットで提供範囲やテスト結果が変わった場合は、マージ前に `git diff origin/<base>..HEAD` と突き合わせた PR 本文を UTF-8 ファイルへ書き出して `gh pr edit --body-file` で更新し、制御文字と `U+FFFD` が 0 件であることを確認する。
    - `git status -sb` がクリーンであること、および一時ファイルが残存していないことを確認する。
 

@@ -1756,11 +1756,214 @@ class TestPrOpsCommitPush(unittest.TestCase):
                 self.assertTrue(json.loads(stdout)["ok"])
 
 
-    def test_ops_22_nul_path_list_rejects_replacement_char_fail_closed(self) -> None:
-        """OPS-22: 不正 UTF-8 由来の置換文字を含むステージパスを照合せず fail-closed で拒否する。"""
+    def test_ops_22_commit_push_rejects_invalid_utf8_staged_path_fail_closed(self) -> None:
+        """OPS-22: 不正 UTF-8 のステージ済みパスがある場合は照合せず fail-closed で拒否する。"""
+        if os.name == "nt":
+            self.skipTest("Windows では不正 UTF-8 のファイル名を作れない")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            work, _bare = _init_git_repo_with_bare_remote(tmp_dir, branch="feat/pr-ops-test")
+            raw_name = b"legacy\"" + bytes([0xE9]) + b".md"
+            raw_path = os.path.join(os.fsencode(str(work)), raw_name)
+            fd = os.open(raw_path, os.O_CREAT | os.O_WRONLY)
+            try:
+                os.write(fd, b"legacy\n")
+            finally:
+                os.close(fd)
+            subprocess.run(["git", "-C", str(work), "add", "-A"], check=True, capture_output=True)
+            msg_file = tmp_dir / "commit_msg.txt"
+            msg_file.write_text("feat: target\n", encoding="utf-8", newline="\n")
+            (work / "target.md").write_text("target\n", encoding="utf-8", newline="\n")
+
+            code, _stdout, stderr = _run_cli_capture(
+                [
+                    "commit-push",
+                    "--cwd",
+                    str(work),
+                    "--files",
+                    "target.md",
+                    "--message-file",
+                    str(msg_file),
+                    "--no-push",
+                ]
+            )
+
+            self.assertEqual(code, 2)
+            self.assertIn("undecodable_git_path", stderr)
+
+    def test_ops_23_commit_push_accepts_valid_utf8_replacement_char_filename(self) -> None:
+        """OPS-23: 正しい UTF-8 の U+FFFD を含むファイル名をコミットできる。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            work, _bare = _init_git_repo_with_bare_remote(tmp_dir, branch="feat/pr-ops-test")
+            msg_file = tmp_dir / "commit_msg.txt"
+            msg_file.write_text("feat: unicode filename\n", encoding="utf-8", newline="\n")
+            name = "unicode-" + chr(0xFFFD) + ".md"
+            (work / name).write_text("unicode\n", encoding="utf-8", newline="\n")
+
+            code, stdout, stderr = _run_cli_capture(
+                [
+                    "commit-push",
+                    "--cwd",
+                    str(work),
+                    "--files",
+                    name,
+                    "--message-file",
+                    str(msg_file),
+                    "--no-push",
+                ]
+            )
+
+            self.assertEqual(code, 0, stderr)
+            self.assertTrue(json.loads(stdout)["ok"])
+
+    def test_ops_24_git_path_output_strict_decoding_boundaries(self) -> None:
+        """OPS-24: Git パス出力の厳密 UTF-8 デコードで正規 U+FFFD を許し不正バイトを拒否する。"""
+        valid_name = "unicode-" + chr(0xFFFD) + ".md"
+        valid_bytes = valid_name.encode("utf-8") + chr(0).encode("utf-8")
+        self.assertEqual(
+            pr_ops._parse_nul_path_list(pr_ops._decode_git_path_output(valid_bytes)),
+            {valid_name},
+        )
+
+        invalid_bytes = b"legacy" + bytes([0xE9]) + b".md" + chr(0).encode("utf-8")
         with self.assertRaises(pr_ops.PrOpsError) as ctx:
-            pr_ops._parse_nul_path_list('legacy"' + chr(0xFFFD) + '.md' + chr(0))
+            pr_ops._decode_git_path_output(invalid_bytes)
         self.assertEqual(ctx.exception.code, "undecodable_git_path")
+
+    def test_ops_25_apply_triage_external_ufffd_is_informational_not_verification_failure(self) -> None:
+        """OPS-25: 外部レビュー本文の U+FFFD を情報として報告しつつ適用自体は成功扱いにする。"""
+        reply_body = "修正済み"
+        external_body = "外部指摘中の置換文字 " + chr(0xFFFD)
+
+        def fake_runner(cmd: list[str], cwd: Path, input_text: str | None) -> pr_ops.CmdResult:
+            if cmd[:4] == ["git", "remote", "get-url", "origin"]:
+                return pr_ops.CmdResult(0, "https://github.com/octo/repo.git\n", "")
+            if cmd[:3] == ["gh", "pr", "view"]:
+                return pr_ops.CmdResult(
+                    0,
+                    json.dumps({"headRefOid": "1234567890abcdef", "body": "", "comments": [], "reviews": []}),
+                    "",
+                )
+            if cmd[:3] == ["gh", "api", "graphql"]:
+                payload = json.loads(input_text or "{}")
+                query = payload.get("query") or ""
+                if "addPullRequestReviewThreadReply" in query:
+                    return pr_ops.CmdResult(
+                        0,
+                        json.dumps({"data": {"addPullRequestReviewThreadReply": {"comment": {"id": "C1", "body": reply_body}}}}),
+                        "",
+                    )
+                if "resolveReviewThread" in query:
+                    return pr_ops.CmdResult(
+                        0,
+                        json.dumps({"data": {"resolveReviewThread": {"thread": {"id": "PRRT_target", "isResolved": True}}}}),
+                        "",
+                    )
+                if "reviewThreads" in query:
+                    return pr_ops.CmdResult(
+                        0,
+                        json.dumps(
+                            {
+                                "data": {
+                                    "repository": {
+                                        "pullRequest": {
+                                            "headRefOid": "1234567890abcdef",
+                                            "reviewThreads": {
+                                                "pageInfo": {"hasNextPage": False, "endCursor": None},
+                                                "nodes": [
+                                                    {
+                                                        "id": "PRRT_target",
+                                                        "isResolved": True,
+                                                        "isOutdated": False,
+                                                        "comments": {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": [{"id": "EXT", "body": external_body}]},
+                                                    }
+                                                ],
+                                            },
+                                        }
+                                    }
+                                }
+                            }
+                        ),
+                        "",
+                    )
+            raise AssertionError(f"Unexpected command: {cmd}")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            plan_path = Path(tmp) / "plan.json"
+            plan_path.write_text(
+                json.dumps({"replies": [{"thread_id": "PRRT_target", "body": reply_body, "resolve": True}]}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            code, stdout, stderr = _run_cli_capture(
+                ["apply-triage", "--pr", "6", "--cwd", tmp, "--plan", str(plan_path), "--commit-sha", "1234567890abcdef"],
+                runner=fake_runner,
+            )
+
+            self.assertEqual(code, 0, stderr)
+            out = json.loads(stdout)
+            self.assertTrue(out["ok"])
+            self.assertTrue(out["verification"]["ufffd_found"])
+
+    def test_ops_26_apply_triage_rejects_mismatched_reply_write_response(self) -> None:
+        """OPS-26: スレッド返信の書き込み応答本文が入力と食い違う場合は Resolve 前に中断する。"""
+        resolve_called = False
+
+        def fake_runner(cmd: list[str], cwd: Path, input_text: str | None) -> pr_ops.CmdResult:
+            nonlocal resolve_called
+            if cmd[:4] == ["git", "remote", "get-url", "origin"]:
+                return pr_ops.CmdResult(0, "https://github.com/octo/repo.git\n", "")
+            if cmd[:3] == ["gh", "pr", "view"]:
+                return pr_ops.CmdResult(
+                    0,
+                    json.dumps({"headRefOid": "1234567890abcdef", "body": "", "comments": [], "reviews": []}),
+                    "",
+                )
+            if cmd[:3] == ["gh", "api", "graphql"]:
+                payload = json.loads(input_text or "{}")
+                query = payload.get("query") or ""
+                if "addPullRequestReviewThreadReply" in query:
+                    return pr_ops.CmdResult(
+                        0,
+                        json.dumps({"data": {"addPullRequestReviewThreadReply": {"comment": {"id": "C1", "body": "破損した本文"}}}}),
+                        "",
+                    )
+                if "resolveReviewThread" in query:
+                    resolve_called = True
+                    return pr_ops.CmdResult(0, json.dumps({"data": {"resolveReviewThread": {"thread": {"isResolved": True}}}}), "")
+                if "reviewThreads" in query:
+                    return pr_ops.CmdResult(
+                        0,
+                        json.dumps(
+                            {
+                                "data": {
+                                    "repository": {
+                                        "pullRequest": {
+                                            "headRefOid": "1234567890abcdef",
+                                            "reviewThreads": {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": [{"id": "PRRT_target"}]},
+                                        }
+                                    }
+                                }
+                            }
+                        ),
+                        "",
+                    )
+            raise AssertionError(f"Unexpected command: {cmd}")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            plan_path = Path(tmp) / "plan.json"
+            plan_path.write_text(
+                json.dumps({"replies": [{"thread_id": "PRRT_target", "body": "正しい本文", "resolve": True}]}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            code, _stdout, stderr = _run_cli_capture(
+                ["apply-triage", "--pr", "6", "--cwd", tmp, "--plan", str(plan_path), "--commit-sha", "1234567890abcdef"],
+                runner=fake_runner,
+            )
+
+            self.assertEqual(code, 2)
+            self.assertIn("write_verification_failed", stderr)
+            self.assertFalse(resolve_called)
 
 
 class TestPrOpsControlChars(unittest.TestCase):

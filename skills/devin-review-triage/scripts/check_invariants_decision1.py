@@ -915,11 +915,10 @@ def acquire_diff(
 PRIVATE_KEY_FOOTER_RE = re.compile(
     r"-----END [A-Z0-9 ]*PRIVATE KEY(?:\s+BLOCK)?-----"
 )
-
-
-PRIVATE_KEY_HEADER_LINE_RE = re.compile(
-    r"^\s*-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?:\s+BLOCK)?-----\s*$"
+PRIVATE_KEY_ARMOR_LINE_RE = re.compile(
+    r"^\s*[\"']?[A-Za-z0-9+/=]{16,}(?:\\r\\n|\\n)?[\"']{0,3}\s*[,;+]?\s*$"
 )
+
 
 def _split_diff_line_ending(line: str) -> tuple[str, str]:
     cr = chr(13)
@@ -933,57 +932,115 @@ def _split_diff_line_ending(line: str) -> tuple[str, str]:
     return line, ""
 
 
-def mask_diff_text_preserving_line_types(diff_text: str) -> str:
-    """差分の行数と行種別を保ったまま秘密情報をマスクする。"""
-    output: list[str] = []
+def _parse_diff_lines_for_masking(
+    diff_text: str,
+) -> list[tuple[str, str, str, bool, str, str, int]]:
+    """差分行を raw/content/ending/hunk 内か/prefix/payload/file index へ分解する。"""
+    entries: list[tuple[str, str, str, bool, str, str, int]] = []
     in_hunk = False
-    key_stream: str | None = None
-
+    file_index = -1
     for raw_line in diff_text.splitlines(keepends=True):
         content, ending = _split_diff_line_ending(raw_line)
-        if content.startswith("diff --git ") or content.startswith("@@ "):
-            if key_stream is not None:
-                raise GateError(
-                    "unterminated_private_key_block",
-                    "秘密鍵ブロックが差分 hunk をまたぐため外部送信を中断しました。対象パスを分割して再実行してください。",
-                )
-            in_hunk = content.startswith("@@ ")
-
+        if content.startswith("diff --git "):
+            in_hunk = False
+            file_index += 1
+        elif content.startswith("@@ "):
+            in_hunk = True
         prefix = content[:1]
         payload_text = content[1:] if in_hunk and prefix in {" ", "+", "-"} else content
-        masked_line = decision_hygiene.mask_secrets(
+        entries.append((raw_line, content, ending, in_hunk, prefix, payload_text, file_index))
+    return entries
+
+
+def _count_private_key_armor_lines(
+    entries: list[tuple[str, str, str, bool, str, str, int]],
+    stream: list[int],
+    start_pos: int,
+    end_pos: int,
+) -> int:
+    """stream 内の指定範囲にある秘密鍵 armor らしい行数を返す。"""
+    count = 0
+    for pos in range(start_pos, end_pos):
+        payload_text = entries[stream[pos]][5]
+        if PRIVATE_KEY_ARMOR_LINE_RE.fullmatch(payload_text):
+            count += 1
+    return count
+
+
+def _find_private_key_line_indexes(
+    entries: list[tuple[str, str, str, bool, str, str, int]],
+    stream_prefixes: set[str],
+) -> set[int]:
+    """old/new 片側ストリーム上の秘密鍵ブロックに属する差分行 index を返す。"""
+    streams_by_file: dict[int, list[int]] = {}
+    for idx, (_raw, _content, _ending, in_hunk, prefix, _payload, file_index) in enumerate(entries):
+        if in_hunk and prefix in stream_prefixes:
+            streams_by_file.setdefault(file_index, []).append(idx)
+
+    key_indexes: set[int] = set()
+    for stream in streams_by_file.values():
+        pos = 0
+        while pos < len(stream):
+            idx = stream[pos]
+            payload_text = entries[idx][5]
+            if not decision_hygiene.PRIVATE_KEY_HEADER_RE.search(payload_text):
+                pos += 1
+                continue
+
+            end_pos: int | None = None
+            for candidate_pos in range(pos + 1, len(stream)):
+                candidate_text = entries[stream[candidate_pos]][5]
+                if PRIVATE_KEY_FOOTER_RE.search(candidate_text):
+                    end_pos = candidate_pos
+                    break
+
+            if end_pos is None:
+                if PRIVATE_KEY_FOOTER_RE.search(payload_text):
+                    pos += 1
+                    continue
+                armor_count = _count_private_key_armor_lines(entries, stream, pos + 1, len(stream))
+                if armor_count:
+                    raise GateError(
+                        "unterminated_private_key_block",
+                        "秘密鍵ブロックの終了行を差分内で特定できないため外部送信を中断しました。対象パスを分割して再実行してください。",
+                    )
+                pos += 1
+                continue
+
+            armor_count = _count_private_key_armor_lines(entries, stream, pos + 1, end_pos)
+            if armor_count:
+                key_indexes.update(stream[pos : end_pos + 1])
+                pos = end_pos + 1
+            else:
+                pos += 1
+
+    return key_indexes
+
+
+def mask_diff_text_preserving_line_types(diff_text: str) -> str:
+    """差分の行数と行種別を保ったまま秘密情報をマスクする。"""
+    entries = _parse_diff_lines_for_masking(diff_text)
+    masked_lines = [
+        decision_hygiene.mask_secrets(
             raw_line,
             extra_patterns=(decision_hygiene.BEARER_TOKEN_RE,),
         )
+        for raw_line, _content, _ending, _in_hunk, _prefix, _payload, _file_index in entries
+    ]
 
-        if in_hunk and key_stream is not None:
-            stream_prefixes = {" ", "-"} if key_stream == "old" else {"+"}
-            if prefix in stream_prefixes:
-                if payload_text == "" and prefix == " ":
-                    output.append(masked_line)
-                    continue
-                output.append(prefix + "[REDACTED]" + ending)
-                if decision_hygiene.PRIVATE_KEY_HEADER_RE.search(payload_text) and PRIVATE_KEY_FOOTER_RE.search(payload_text):
-                    key_stream = None
-                elif PRIVATE_KEY_FOOTER_RE.search(payload_text):
-                    key_stream = None
-                continue
+    key_indexes: set[int] = set()
+    key_indexes.update(_find_private_key_line_indexes(entries, {" ", "-"}))
+    key_indexes.update(_find_private_key_line_indexes(entries, {" ", "+"}))
 
-        if in_hunk and prefix in {" ", "+", "-"} and PRIVATE_KEY_HEADER_LINE_RE.fullmatch(payload_text):
-            key_stream = "new" if prefix == "+" else "old"
-            output.append(prefix + "[REDACTED]" + ending)
-            if PRIVATE_KEY_FOOTER_RE.search(payload_text):
-                key_stream = None
+    for idx in sorted(key_indexes):
+        _raw, _content, ending, in_hunk, prefix, payload_text, _file_index = entries[idx]
+        if not in_hunk or prefix not in {" ", "+", "-"}:
             continue
+        if payload_text == "" and prefix == " ":
+            continue
+        masked_lines[idx] = prefix + "[REDACTED]" + ending
 
-        output.append(masked_line)
-
-    if key_stream is not None:
-        raise GateError(
-            "unterminated_private_key_block",
-            "秘密鍵ブロックの終了行を差分内で特定できないため外部送信を中断しました。対象パスを分割して再実行してください。",
-        )
-    return "".join(output)
+    return "".join(masked_lines)
 
 
 def build_decisions_payload(

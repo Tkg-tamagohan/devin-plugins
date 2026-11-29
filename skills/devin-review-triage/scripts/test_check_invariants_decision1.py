@@ -1205,11 +1205,11 @@ class TestInvariantGate(unittest.TestCase):
             "diff --git a/config.py b/config.py\n"
             "--- a/config.py\n"
             "+++ b/config.py\n"
-            "@@ -1,5 +1,2 @@\n"
+            "@@ -1,4 +1,2 @@\n"
             f"-{begin}\n"
             "+TIMEOUT_SECONDS = 0\n"
             " \n"
-            "-dGVzdA==\n"
+            "-" + "A" * 32 + "\n"
             f"-{end}\n"
         )
         rule = gate.RuleItem(
@@ -1230,7 +1230,7 @@ class TestInvariantGate(unittest.TestCase):
         self.assertIn("+TIMEOUT_SECONDS = 0", sanitized.splitlines())
         self.assertIn(" ", sanitized.splitlines())
         self.assertEqual(len(sanitized.splitlines()), len(diff_text.splitlines()))
-        self.assertNotIn("dGVzdA==", sanitized)
+        self.assertNotIn("A" * 32, sanitized)
         self.assertNotIn(begin, sanitized)
         self.assertNotIn(end, sanitized)
         self.assertIn("[REDACTED]", sanitized)
@@ -1264,19 +1264,21 @@ class TestInvariantGate(unittest.TestCase):
         self.assertIn("verify_security_policy()", sanitized)
         self.assertNotIn(begin, sanitized)
 
-    def test_INV_26_private_key_split_across_hunks_fails_closed(self) -> None:
-        """INV-26: 秘密鍵ブロックが差分 hunk をまたぐ場合は外部送信を fail-closed で止める。"""
+    def test_INV_26_private_key_split_across_hunks_is_masked_without_leaking(self) -> None:
+        """INV-26: 秘密鍵ブロックが差分 hunk をまたいでも終了行まで追跡して鍵本文を送信しない。"""
         begin = "-----BEGIN PRIVATE KEY-----"
         end = "-----END PRIVATE KEY-----"
+        first_body = "A" * 32
+        second_body = "B" * 32
         diff_text = (
             "diff --git a/config.py b/config.py\n"
             "--- a/config.py\n"
             "+++ b/config.py\n"
             "@@ -1,2 +1,1 @@\n"
             f"-{begin}\n"
-            "-dGVzdA==\n"
+            f"-{first_body}\n"
             "@@ -20,2 +20,1 @@\n"
-            "-bW9yZQ==\n"
+            f"-{second_body}\n"
             f"-{end}\n"
         )
         rule = gate.RuleItem(
@@ -1290,8 +1292,156 @@ class TestInvariantGate(unittest.TestCase):
             matched_files=["config.py"],
         )
 
+        payload = gate.build_decisions_payload("octo/repo", ["config.py"], diff_text, [rule])
+        block = payload["input"][1]["text"]
+        sanitized = block.split("```diff\n", 1)[1].rsplit("\n```", 1)[0]
+
+        self.assertNotIn(first_body, sanitized)
+        self.assertNotIn(second_body, sanitized)
+        self.assertNotIn(begin, sanitized)
+        self.assertNotIn(end, sanitized)
+        self.assertEqual(len(sanitized.splitlines()), len(diff_text.splitlines()))
+
+
+    def test_INV_27_marker_only_markdown_example_does_not_fail_closed(self) -> None:
+        """INV-27: 鍵本体を含まない Markdown の BEGIN マーカー例の削除では検査を停止しない。"""
+        begin = "-----BEGIN PRIVATE KEY-----"
+        diff_text = (
+            "diff --git a/docs.md b/docs.md\n"
+            "--- a/docs.md\n"
+            "+++ b/docs.md\n"
+            "@@ -1,3 +1,0 @@\n"
+            "-```\n"
+            f"-{begin}\n"
+            "-```\n"
+        )
+        rule = gate.RuleItem(
+            key="r1",
+            source_file="AGENTS.md",
+            start_line=1,
+            end_line=1,
+            heading="Secrets",
+            text="Do not leak secrets.",
+            instructions="Does the diff leak secrets?",
+            matched_files=["docs.md"],
+        )
+
+        payload = gate.build_decisions_payload("octo/repo", ["docs.md"], diff_text, [rule])
+        sanitized = payload["input"][1]["text"]
+
+        self.assertIn("-```", sanitized)
+        self.assertNotIn(begin, sanitized)
+        self.assertIn("[REDACTED]", sanitized)
+
+    def test_INV_28_embedded_private_key_body_is_masked_before_payload(self) -> None:
+        """INV-28: 複数行文字列へ埋め込まれた秘密鍵の削除で鍵本体を外部送信しない。"""
+        begin = "-----BEGIN PRIVATE KEY-----"
+        end = "-----END PRIVATE KEY-----"
+        first_body = "A" * 32
+        second_body = "B" * 32
+        diff_text = (
+            "diff --git a/config.py b/config.py\n"
+            "--- a/config.py\n"
+            "+++ b/config.py\n"
+            "@@ -1,4 +1,1 @@\n"
+            f"-KEY = \"\"\"{begin}\n"
+            f"-{first_body}\n"
+            f"-{second_body}\n"
+            f"-{end}\"\"\"\n"
+            "+KEY = \"\"\n"
+        )
+        rule = gate.RuleItem(
+            key="r1",
+            source_file="AGENTS.md",
+            start_line=1,
+            end_line=1,
+            heading="Secrets",
+            text="Do not leak secrets.",
+            instructions="Does the diff leak secrets?",
+            matched_files=["config.py"],
+        )
+
+        payload = gate.build_decisions_payload("octo/repo", ["config.py"], diff_text, [rule])
+        block = payload["input"][1]["text"]
+        sanitized = block.split("```diff\n", 1)[1].rsplit("\n```", 1)[0]
+
+        self.assertNotIn(first_body, sanitized)
+        self.assertNotIn(second_body, sanitized)
+        self.assertNotIn(begin, sanitized)
+        self.assertNotIn(end, sanitized)
+        self.assertIn("+KEY = \"\"", sanitized)
+        self.assertEqual(len(sanitized.splitlines()), len(diff_text.splitlines()))
+
+    def test_INV_29_concatenated_string_private_key_body_is_masked_before_payload(self) -> None:
+        """INV-29: 文字列連結へ埋め込まれた秘密鍵の削除で鍵本体を外部送信しない。"""
+        begin = "-----BEGIN PRIVATE KEY-----"
+        end = "-----END PRIVATE KEY-----"
+        first_body = "A" * 32
+        second_body = "B" * 32
+        diff_text = (
+            "diff --git a/config.py b/config.py\n"
+            "--- a/config.py\n"
+            "+++ b/config.py\n"
+            "@@ -1,4 +1,1 @@\n"
+            f"-KEY = \"{begin}\\n\"\n"
+            f"-    \"{first_body}\\n\" +\n"
+            f"-    \"{second_body}\\n\"\n"
+            f"-    \"{end}\\n\"\n"
+            "+KEY = \"\"\n"
+        )
+        rule = gate.RuleItem(
+            key="r1",
+            source_file="AGENTS.md",
+            start_line=1,
+            end_line=1,
+            heading="Secrets",
+            text="Do not leak secrets.",
+            instructions="Does the diff leak secrets?",
+            matched_files=["config.py"],
+        )
+
+        payload = gate.build_decisions_payload("octo/repo", ["config.py"], diff_text, [rule])
+        block = payload["input"][1]["text"]
+        sanitized = block.split("```diff\n", 1)[1].rsplit("\n```", 1)[0]
+
+        self.assertNotIn(first_body, sanitized)
+        self.assertNotIn(second_body, sanitized)
+        self.assertNotIn(begin, sanitized)
+        self.assertNotIn(end, sanitized)
+        self.assertIn("+KEY = \"\"", sanitized)
+
+    def test_INV_30_private_key_markers_do_not_pair_across_files(self) -> None:
+        """INV-30: 秘密鍵マーカーを別ファイルの END マーカーと誤って対応付けない。"""
+        begin = "-----BEGIN PRIVATE KEY-----"
+        end = "-----END PRIVATE KEY-----"
+        body = "A" * 32
+        diff_text = (
+            "diff --git a/first.py b/first.py\n"
+            "--- a/first.py\n"
+            "+++ b/first.py\n"
+            "@@ -1,2 +1,1 @@\n"
+            f"-{begin}\n"
+            f"-{body}\n"
+            "diff --git a/second.py b/second.py\n"
+            "--- a/second.py\n"
+            "+++ b/second.py\n"
+            "@@ -1,1 +1,1 @@\n"
+            f"-{end}\n"
+            "+EXAMPLE_END_MARKER = None\n"
+        )
+        rule = gate.RuleItem(
+            key="r1",
+            source_file="AGENTS.md",
+            start_line=1,
+            end_line=1,
+            heading="Secrets",
+            text="Do not leak secrets.",
+            instructions="Does the diff leak secrets?",
+            matched_files=["first.py", "second.py"],
+        )
+
         with self.assertRaises(gate.GateError) as ctx:
-            gate.build_decisions_payload("octo/repo", ["config.py"], diff_text, [rule])
+            gate.build_decisions_payload("octo/repo", ["first.py", "second.py"], diff_text, [rule])
         self.assertEqual(ctx.exception.code, "unterminated_private_key_block")
 
 
