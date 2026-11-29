@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""run_decisions.py の単体テスト（テスト ID: GD-01–GD-24）。
+"""run_decisions.py の単体テスト（テスト ID: GD-01–GD-25）。
 
 Gemini Decisions API 公式仕様（2026年11月版）を根拠とし、
 通信部分はモックオープナー注入およびモック SDK 注入で決定論的に検証する。
@@ -961,6 +961,31 @@ class TestRunDecisions(unittest.TestCase):
         self.assertNotIn(encoded_api_key, safety_ctx.exception.message)
         self.assertNotIn(dummy_ghp, safety_ctx.exception.message)
         self.assertIn("[REDACTED]", safety_ctx.exception.message)
+
+    def test_gd25_http_error_response_is_closed(self) -> None:
+        """GD-25: HTTPError の応答本体を読み終えたあと close し、リソース警告を防ぐ。"""
+        payload = {
+            "model": "gemini-decision-1",
+            "input": "テスト入力",
+            "questions": {"q1": {"type": "noul", "instructions": "問題ありませんか？"}},
+        }
+        raised: list[urllib.error.HTTPError] = []
+
+        def fake_opener(_req, timeout=30.0):
+            exc = urllib.error.HTTPError(
+                url=rd.DEFAULT_ENDPOINT,
+                code=500,
+                msg="Internal",
+                hdrs={},
+                fp=io.BytesIO(b"backend error"),
+            )
+            raised.append(exc)
+            raise exc
+
+        with self.assertRaises(rd.ApiRequestError):
+            rd.call_decisions_api(payload, api_key="test-key", opener=fake_opener)
+        self.assertEqual(len(raised), 1)
+        self.assertTrue(raised[0].closed)
 
 
 if __name__ == "__main__":

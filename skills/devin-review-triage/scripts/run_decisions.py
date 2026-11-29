@@ -604,7 +604,10 @@ def call_decisions_api(
             raw_text = resp.read().decode("utf-8")
             return json.loads(raw_text)
     except urllib.error.HTTPError as exc:
-        err_text = exc.read().decode("utf-8", errors="replace")
+        try:
+            err_text = exc.read().decode("utf-8", errors="replace")
+        finally:
+            exc.close()
         err_json: dict[str, Any] | None = None
         try:
             parsed = json.loads(err_text)
