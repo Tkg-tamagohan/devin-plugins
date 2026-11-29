@@ -33,6 +33,12 @@ jobs:
           python3 test_new_entry.py
           python3 test_check_plugin.py
 
+      - name: レビュートリアージ CLI の回帰テスト
+        env:
+          PYTHONUTF8: "1"
+          PYTHONIOENCODING: "utf-8"
+        run: python3 -B -m unittest discover -s skills/devin-review-triage/scripts -p 'test_*.py'
+
       - name: プラグイン構造チェック
         run: python3 skills/plugin-authoring/scripts/check_plugin.py
 
