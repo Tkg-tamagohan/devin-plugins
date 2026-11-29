@@ -1686,17 +1686,25 @@ def handle_apply_triage(args: argparse.Namespace, *, runner: CommandRunner) -> i
         if guardrails_block is not None:
             posted_parsed = pr_guardrails.merge_guardrails([{"source": "posted", "body": guardrails_block}])
             after_active_map = {
-                item["id"]: (item.get("scope"), item.get("rule")) for item in merged_after["active"]
+                item["id"]: (item.get("scope"), item.get("rule"), item.get("evidence"))
+                for item in merged_after["active"]
             }
-            after_retired_ids = {item["id"] for item in merged_after["retired"]}
+            after_retired_map = {
+                item["id"]: (item.get("reason"), item.get("evidence"))
+                for item in merged_after["retired"]
+            }
             for item in posted_parsed["active"]:
                 if item["id"] not in after_active_map or after_active_map[item["id"]] != (
                     item.get("scope"),
                     item.get("rule"),
+                    item.get("evidence"),
                 ):
                     missing_posted_ids.append(item["id"])
             for item in posted_parsed["retired"]:
-                if item["id"] not in after_retired_ids:
+                if item["id"] not in after_retired_map or after_retired_map[item["id"]] != (
+                    item.get("reason"),
+                    item.get("evidence"),
+                ):
                     missing_posted_ids.append(item["id"])
             missing_posted_ids = sorted(set(missing_posted_ids))
         guardrails_posted_restored = len(missing_posted_ids) == 0
@@ -1744,7 +1752,7 @@ def _validate_stage_file_arg(raw_path: str, cwd: Path) -> str:
     norm = cleaned.replace("\\", "/")
     if norm in {".", "./"} or ".." in [p for p in norm.split("/") if p]:
         raise PrOpsError("invalid_file_arg", f"--files に '.' や '..' を含むパスは指定できません: {cleaned}")
-    if any(ch in cleaned for ch in "*?[]:") and not re.match(r"^[A-Za-z]:[\\/]", cleaned):
+    if any(ch in cleaned for ch in "*?:") and not re.match(r"^[A-Za-z]:[\\/]", cleaned):
         raise PrOpsError("invalid_file_arg", f"--files にワイルドカードや pathspec は指定できません: {cleaned}")
     if Path(cleaned).is_absolute():
         raise PrOpsError("invalid_file_arg", f"--files にはリポジトリ相対パスのみ指定してください: {cleaned}")
@@ -1763,6 +1771,85 @@ def _validate_stage_file_arg(raw_path: str, cwd: Path) -> str:
         except OSError as exc:
             raise PrOpsError("input_read_error", f"ステージ対象ファイルを読めません ({cleaned}): {exc}") from exc
     return cleaned
+
+
+def _resolve_git_index_path(cwd: Path, runner: CommandRunner) -> Path:
+    """現在の cwd 基準で Git index の実パスを解決する。"""
+    res = runner(["git", "rev-parse", "--git-path", "index"], cwd, None)
+    if res.returncode != 0 or not res.stdout.strip():
+        raise PrOpsError(
+            "git_index_path_failed",
+            f"Git index のパスを取得できませんでした: {_mask(res.stderr.strip() or res.stdout.strip())}",
+        )
+    raw = res.stdout.strip()
+    path = Path(raw)
+    return path if path.is_absolute() else (cwd / path).resolve()
+
+
+def _literal_pathspec_input(paths: list[str]) -> str:
+    return "\x00".join(paths) + "\x00"
+
+
+def _literal_git_add_command() -> list[str]:
+    return [
+        "git",
+        "--literal-pathspecs",
+        "add",
+        "--pathspec-from-file=-",
+        "--pathspec-file-nul",
+    ]
+
+
+def _verify_stage_result_with_temp_index(
+    cwd: Path,
+    runner: CommandRunner,
+    staged_files: list[str],
+    requested_norm: set[str],
+) -> None:
+    """実インデックスへ触れずに add 後のステージ対象パス集合を検査する。"""
+    index_path = _resolve_git_index_path(cwd, runner)
+    with tempfile.TemporaryDirectory(prefix="pr_ops_index_check_") as tmpdir:
+        tmp_index = Path(tmpdir) / "index"
+        if index_path.exists():
+            try:
+                shutil.copyfile(index_path, tmp_index)
+            except OSError as exc:
+                raise PrOpsError("git_index_copy_failed", f"Git index を一時検証用にコピーできませんでした: {exc}") from exc
+
+        tmp_env = os.environ.copy()
+        tmp_env["GIT_INDEX_FILE"] = str(tmp_index)
+        tmp_env.pop("GIT_GLOB_PATHSPECS", None)
+        tmp_env.pop("GIT_ICASE_PATHSPECS", None)
+        input_text = _literal_pathspec_input(staged_files)
+        add_res = _run_git_env(_literal_git_add_command(), cwd, tmp_env, input_text=input_text)
+        if add_res.returncode != 0:
+            raise PrOpsError(
+                "git_add_failed",
+                f"git add の事前検証に失敗しました: {_mask(add_res.stderr.strip() or add_res.stdout.strip())}",
+            )
+
+        diff_res = _run_git_env(
+            ["git", "-c", "core.quotePath=false", "diff", "--cached", "--no-renames", "--name-only"],
+            cwd,
+            tmp_env,
+        )
+        if diff_res.returncode != 0:
+            raise PrOpsError(
+                "git_index_verify_failed",
+                f"ステージ結果の事前検証に失敗しました: {_mask(diff_res.stderr.strip() or diff_res.stdout.strip())}",
+            )
+
+    staged_after = {
+        line.strip().replace("\\", "/")
+        for line in diff_res.stdout.splitlines()
+        if line.strip()
+    }
+    unexpected = sorted(staged_after - requested_norm)
+    if unexpected:
+        raise PrOpsError(
+            "implicit_stage_paths",
+            "--files 指定外の変更がステージ対象になるため中断しました: " + ", ".join(unexpected),
+        )
 
 
 def _get_origin_default_branch(cwd: Path, runner: CommandRunner) -> str | None:
@@ -1847,7 +1934,8 @@ def handle_commit_push(args: argparse.Namespace, *, runner: CommandRunner) -> in
         sys.stdout.write(json.dumps(preview, ensure_ascii=False, indent=2) + "\n")
         return EXIT_OK
 
-    add_res = runner(["git", "add", "--", *staged_files], cwd, None)
+    _verify_stage_result_with_temp_index(cwd, runner, staged_files, requested_norm)
+    add_res = runner(_literal_git_add_command(), cwd, _literal_pathspec_input(staged_files))
     if add_res.returncode != 0:
         raise PrOpsError("git_add_failed", f"git add に失敗しました: {_mask(add_res.stderr.strip() or add_res.stdout.strip())}")
 
@@ -1865,7 +1953,8 @@ def handle_commit_push(args: argparse.Namespace, *, runner: CommandRunner) -> in
         push_cmd = ["git", "push"]
         if args.set_upstream:
             push_cmd.append("-u")
-        push_cmd.extend(["origin", current_branch])
+        branch_ref = f"refs/heads/{current_branch}"
+        push_cmd.extend(["origin", f"{branch_ref}:{branch_ref}"])
         push_res = runner(push_cmd, cwd, None)
         if push_res.returncode != 0:
             raise PrOpsError("git_push_failed", f"git push に失敗しました: {_mask(push_res.stderr.strip() or push_res.stdout.strip())}")

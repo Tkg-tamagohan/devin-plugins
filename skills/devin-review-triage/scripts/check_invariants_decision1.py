@@ -766,6 +766,10 @@ def build_git_diff_command(
         str(repo_root),
         "-c",
         "core.quotePath=false",
+        "-c",
+        "diff.noprefix=false",
+        "-c",
+        "diff.mnemonicPrefix=false",
         "diff",
         "--no-ext-diff",
         f"--unified={DEFAULT_UNIFIED_LINES}",
@@ -921,6 +925,10 @@ def build_decisions_payload(
         )
 
     files_listing = "\n".join(f"- {p}" for p in changed_files) if changed_files else "- (unknown)"
+    sanitized_diff_text = decision_hygiene.mask_secrets(
+        diff_text,
+        extra_patterns=(decision_hygiene.BEARER_TOKEN_RE,),
+    )
     input_blocks = [
         {
             "type": "text",
@@ -928,7 +936,7 @@ def build_decisions_payload(
         },
         {
             "type": "text",
-            "text": f"Git diff:\n```diff\n{diff_text}\n```\n",
+            "text": f"Git diff:\n```diff\n{sanitized_diff_text}\n```\n",
         },
     ]
 
@@ -1068,21 +1076,15 @@ def evaluate_answers(
 
     violations: list[dict[str, Any]] = []
     warnings: list[dict[str, Any]] = []
+    unanswered: list[dict[str, Any]] = []
     passed_count = 0
 
     for key, rule in rules_by_key.items():
         ans = answers.get(key)
-        if not isinstance(ans, dict):
-            continue
-        noul_val = float(ans.get("noul", 0.0))
-        conf_val = float(ans.get("confidence", max(noul_val, 1.0 - noul_val)))
         eff_threshold = rule.threshold if rule.threshold is not None else threshold
         eff_warn = rule.warn_threshold if rule.warn_threshold is not None else warn_threshold
-
-        entry = {
+        base_entry = {
             "key": key,
-            "noul": round(noul_val, 4),
-            "confidence": round(conf_val, 4),
             "threshold": eff_threshold,
             "warn_threshold": eff_warn,
             "source_file": rule.source_file,
@@ -1091,6 +1093,20 @@ def evaluate_answers(
             "heading": rule.heading,
             "matched_files": rule.matched_files,
             "rule_preview": rule.text[:160],
+        }
+
+        noul_number = decision_common.extract_number(ans, "noul")
+        if not isinstance(ans, dict) or noul_number is None:
+            unanswered.append({**base_entry, "reason": "missing_or_invalid_noul"})
+            continue
+
+        noul_val = float(noul_number)
+        conf_number = decision_common.extract_number(ans, "confidence")
+        conf_val = float(conf_number) if conf_number is not None else max(noul_val, 1.0 - noul_val)
+        entry = {
+            **base_entry,
+            "noul": round(noul_val, 4),
+            "confidence": round(conf_val, 4),
         }
 
         if noul_val >= eff_threshold:
@@ -1103,7 +1119,10 @@ def evaluate_answers(
     violations.sort(key=lambda x: (-x["noul"], x["key"]))
     warnings.sort(key=lambda x: (-x["noul"], x["key"]))
 
-    if violations or (strict and warnings):
+    if unanswered:
+        exit_code = 1
+        status = "incomplete_answers"
+    elif violations or (strict and warnings):
         exit_code = 1
         status = "violations_detected" if violations else "warnings_detected_strict"
     else:
@@ -1116,6 +1135,8 @@ def evaluate_answers(
         "rule_count": len(rules),
         "violation_candidates": violations,
         "warnings": warnings,
+        "unanswered": unanswered,
+        "unanswered_count": len(unanswered),
         "passed_count": passed_count,
     }
     return report, exit_code
@@ -1148,7 +1169,19 @@ def format_report_table(report: dict[str, Any]) -> str:
                 f"| `{item['key']}` | {item['noul']:.4f} | {item['confidence']:.4f} | `{src}` | {heading} | {files_str} |"
             )
 
-    if not report.get("violation_candidates") and not report.get("warnings"):
+    unanswered_items = report.get("unanswered") or []
+    if unanswered_items:
+        lines.append("")
+        lines.append(f"### Unanswered ({len(unanswered_items)})")
+        lines.append("| key | source | heading | matched_files |")
+        lines.append("| --- | --- | --- | --- |")
+        for item in unanswered_items:
+            src = f"{item['source_file']}:{item['start_line']}-{item['end_line']}"
+            files_str = ", ".join(item.get("matched_files") or [])
+            heading = str(item.get("heading") or "").replace("|", "\\|")
+            lines.append(f"| `{item['key']}` | `{src}` | {heading} | {files_str} |")
+
+    if not report.get("violation_candidates") and not report.get("warnings") and not unanswered_items:
         lines.append("違反候補および警告は検出されませんでした。")
 
     return "\n".join(lines)

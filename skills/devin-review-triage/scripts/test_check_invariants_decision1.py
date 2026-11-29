@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""check_invariants_decision1.py の仕様準拠単体テスト（INV-01〜INV-19 / P1-01〜P1-06）。
+"""check_invariants_decision1.py の仕様準拠単体テスト（INV-01〜INV-22 / P1-01〜P1-06）。
 
 外部ネットワーク通信を行わず、SDK・REST・git diff・エラー経路をモックして検証する。
 """
@@ -11,6 +11,7 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import types
@@ -1095,6 +1096,86 @@ class TestInvariantGate(unittest.TestCase):
         self.assertTrue(any("Keep non-exact English heading." in t for t in texts))
         self.assertTrue(any("Keep mixed non-exclusion heading." in t for t in texts))
         self.assertTrue(any("Keep active rule after excluded sections." in t for t in texts))
+
+    def test_INV_20_diff_prefix_config_does_not_drop_changed_files(self) -> None:
+        """INV-20: diff.noprefix / diff.mnemonicPrefix のユーザー設定下でも変更パスを抽出する。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            subprocess.run(["git", "init", "-b", "main", str(repo)], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@example.com"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo), "config", "diff.noprefix", "true"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo), "config", "diff.mnemonicPrefix", "true"], check=True, capture_output=True)
+            _write_file(repo / "src" / "app.py", "def run():\n    return 1\n")
+            subprocess.run(["git", "-C", str(repo), "add", "src/app.py"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-m", "initial"], check=True, capture_output=True)
+            _write_file(repo / "src" / "app.py", "def run():\n    return 2\n")
+
+            changed_files, diff_text = gate.acquire_diff(repo, staged=False)
+
+            self.assertEqual(changed_files, ["src/app.py"])
+            self.assertIn("+++ b/src/app.py", diff_text)
+
+    def test_INV_21_deleted_secrets_are_redacted_before_payload(self) -> None:
+        """INV-21: 削除行にだけ残るトークンも外部 API ペイロードへ送る前にマスクする。"""
+        dummy_cog = "cog_" + "AbCdEf0123456789_-XyZ"
+        dummy_ghp = "ghp_" + "R" * 24
+        dummy_bearer = "Bearer " + "B" * 24
+        diff_text = (
+            "diff --git a/src/client.py b/src/client.py\n"
+            "--- a/src/client.py\n"
+            "+++ b/src/client.py\n"
+            "@@ -1,3 +1 @@\n"
+            f"-OLD_DEVIN_KEY = \"{dummy_cog}\"\n"
+            f"-OLD_GH_TOKEN = \"{dummy_ghp}\"\n"
+            f"-OLD_AUTH = \"{dummy_bearer}\"\n"
+        )
+        rule = gate.RuleItem(
+            key="r1",
+            source_file="AGENTS.md",
+            start_line=1,
+            end_line=1,
+            heading="Secrets",
+            text="Do not leak secrets.",
+            instructions="Does the diff leak secrets?",
+            matched_files=["src/client.py"],
+        )
+
+        payload = gate.build_decisions_payload("octo/repo", ["src/client.py"], diff_text, [rule])
+        payload_text = json.dumps(payload, ensure_ascii=False)
+
+        self.assertNotIn(dummy_cog, payload_text)
+        self.assertNotIn(dummy_ghp, payload_text)
+        self.assertNotIn(dummy_bearer, payload_text)
+        self.assertIn("[REDACTED]", payload_text)
+
+    def test_INV_22_incomplete_answers_fail_closed(self) -> None:
+        """INV-22: 成功応答でも未回答または noul 欠損のルールを合格に含めず fail-closed で返す。"""
+        rules = [
+            gate.RuleItem(
+                key="r1",
+                source_file="AGENTS.md",
+                start_line=10,
+                end_line=10,
+                heading="Test",
+                text="rule 1",
+                instructions="Does it violate rule 1?",
+                matched_files=["src/app.py"],
+            )
+        ]
+
+        for enriched in (
+            {"answers": {}},
+            {"answers": {"r1": {"type": "noul", "confidence": 0.9}}},
+        ):
+            with self.subTest(enriched=enriched):
+                report, code = gate.evaluate_answers(enriched, rules)
+                self.assertEqual(code, 1)
+                self.assertEqual(report["status"], "incomplete_answers")
+                self.assertEqual(report["unanswered_count"], 1)
+                self.assertEqual(report["unanswered"][0]["key"], "r1")
+                self.assertEqual(report["passed_count"], 0)
 
 
 if __name__ == "__main__":

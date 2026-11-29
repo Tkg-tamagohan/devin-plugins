@@ -31,6 +31,7 @@ BULLET_RE = re.compile(
 )
 FIELD_SPLIT_RE = re.compile(r"\s+\|\s+(?=(?:対象|ルール|根拠|理由)\s*[:：])")
 FIELD_KV_RE = re.compile(r"^(対象|ルール|根拠|理由)\s*[:：]\s*(.*)$")
+AMBIGUOUS_FIELD_VALUE_RE = re.compile(r"(?:^|\s)\|\s+(?=(?:対象|ルール|根拠|理由)\s*[:：])")
 FENCE_RE = re.compile(r"^(`{3,}|~{3,})")
 HEADING_LINE_RE = re.compile(r"^#{1,6}\s")
 HR_LINE_RE = re.compile(r"^[-*_]{3,}$")
@@ -526,7 +527,14 @@ def _validate_single_line_field(value: Any, field_name: str, item_label: str) ->
     if "\ufffd" in value:
         raise GuardrailError("replacement_char_detected", f"{item_label}.{field_name} に置換文字 (U+FFFD) が含まれています。")
     _scan_secrets_or_raise(value, f"{item_label}.{field_name} ")
-    return value.strip()
+    cleaned = value.strip()
+    if AMBIGUOUS_FIELD_VALUE_RE.search(cleaned):
+        raise GuardrailError(
+            "ambiguous_field_delimiter",
+            f"{item_label}.{field_name} にフィールド区切りと同じ文字列を含められません。"
+            "区切り部分を括弧や全文で説明し直してください。",
+        )
+    return cleaned
 
 
 def _collect_existing_ids(existing_result: dict[str, Any] | None) -> set[str]:

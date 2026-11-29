@@ -53,6 +53,7 @@ def _init_git_repo_with_bare_remote(base_dir: Path, branch: str = "feat/demo") -
 
 class TestPrOpsStatus(unittest.TestCase):
     def test_status_pagination_guardrails_devin_and_save_files(self) -> None:
+        """OPS-01: status が GraphQL ページング、再発防止策、Devin 状態、保存ファイルを統合取得する。"""
         calls: list[tuple[list[str], str | None]] = []
 
         def fake_runner(cmd: list[str], cwd: Path, input_text: str | None) -> pr_ops.CmdResult:
@@ -182,6 +183,7 @@ class TestPrOpsStatus(unittest.TestCase):
             self.assertFalse(out_file.read_bytes().startswith(b"\xef\xbb\xbf"))
 
     def test_status_resolves_omitted_pr_masks_secrets_propagates_devin_exit_and_detects_truncation(self) -> None:
+        """OPS-02: status の PR 解決、秘密マスク、終了コード伝播、ページング打ち切り検出を検証する。"""
         observed_pr_cmds: list[list[str]] = []
         fake_gh_token = "ghp_" + "Z" * 36
 
@@ -307,6 +309,7 @@ class TestPrOpsInvariantCheck(unittest.TestCase):
         self.assertTrue(pr_ops._INVARIANT_SCRIPT.is_file())
 
     def test_invariant_check_writes_rules_md_and_propagates_exit_code(self) -> None:
+        """OPS-03: invariant-check が再発防止策をルール Markdown へ書き出し終了コードを伝播する。"""
         observed_rules_text = ""
         observed_cmd: list[str] = []
 
@@ -359,6 +362,7 @@ class TestPrOpsInvariantCheck(unittest.TestCase):
             self.assertEqual(observed_cmd.count("--rules"), 1)
 
     def test_invariant_check_includes_worktree_diff_and_combines_multiple_rules(self) -> None:
+        """OPS-04: invariant-check が未コミット差分と複数再発防止策を統合して検査する。"""
         observed_cmd: list[str] = []
         observed_diff = ""
 
@@ -442,6 +446,7 @@ class TestPrOpsInvariantCheck(unittest.TestCase):
             self.assertEqual(len(observed_cmd[r_idx + 1 : r_idx + 4]), 3)
 
     def test_invariant_check_real_git_untracked_subdir_reverted_and_base_flag_injection(self) -> None:
+        """OPS-05: invariant-check が実 git の未追跡・復元済み変更と base 指定を正しく扱う。"""
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
             work, _ = _init_git_repo_with_bare_remote(tmp_dir, branch="feat/inv-worktree")
@@ -598,6 +603,7 @@ class TestPrOpsInvariantCheck(unittest.TestCase):
                 self.assertEqual(code, 0, stderr)
 
     def test_invariant_check_round4_git_index_diff_cases(self) -> None:
+        """OPS-06: invariant-check の一時インデックス統合 diff が git の差分境界ケースを保持する。"""
         # 64 桁 SHA-256 形式のコミット ID を _resolve_base_commit が受理する
         sha256_id = "a" * 64
         resolved = pr_ops._resolve_base_commit(
@@ -687,6 +693,7 @@ class TestPrOpsInvariantCheck(unittest.TestCase):
             self.assertNotIn(f"first_line_no_nl+token=", diff_text)
 
     def test_invariant_check_round5_isolation_glob_noprefix_and_errors(self) -> None:
+        """OPS-07: invariant-check が環境分離、literal pathspec、prefix 強制、エラー経路を検証する。"""
         env = {
             **os.environ,
             "GIT_AUTHOR_NAME": "Test",
@@ -810,6 +817,7 @@ class TestPrOpsInvariantCheck(unittest.TestCase):
 
 class TestPrOpsApplyTriage(unittest.TestCase):
     def test_apply_triage_dry_run_replaces_placeholders_and_never_mutates(self) -> None:
+        """OPS-08: apply-triage dry-run が SHA プレースホルダを置換し外部変更を行わない。"""
         calls: list[list[str]] = []
 
         def fake_runner(cmd: list[str], cwd: Path, input_text: str | None) -> pr_ops.CmdResult:
@@ -865,6 +873,7 @@ class TestPrOpsApplyTriage(unittest.TestCase):
             self.assertEqual(len(calls), 2)
 
     def test_apply_triage_executes_mutations_and_verifies(self) -> None:
+        """OPS-09: apply-triage が返信、Resolve、サマリ投稿、事後検証を順序どおり実行する。"""
         mutations: list[str] = []
         posted_summary = ""
 
@@ -959,6 +968,7 @@ class TestPrOpsApplyTriage(unittest.TestCase):
             self.assertTrue(out["verification"]["guardrails_strict_ok"])
 
     def test_apply_triage_blocks_secrets_ufffd_bom_and_unresolved_placeholders(self) -> None:
+        """OPS-10: apply-triage が秘密情報、U+FFFD、BOM、未解決プレースホルダを遮断する。"""
         def fail_runner(cmd: list[str], cwd: Path, input_text: str | None) -> pr_ops.CmdResult:
             raise AssertionError(f"Validation failure must not invoke commands: {cmd}")
 
@@ -1033,6 +1043,7 @@ class TestPrOpsApplyTriage(unittest.TestCase):
             self.assertEqual(code, 2)
 
     def test_apply_triage_verify_failure_returns_exit_1(self) -> None:
+        """OPS-11: apply-triage が事後検証失敗時に終了コード 1 と検証詳細を返す。"""
         gql_calls = 0
 
         def fake_runner(cmd: list[str], cwd: Path, input_text: str | None) -> pr_ops.CmdResult:
@@ -1096,6 +1107,7 @@ class TestPrOpsApplyTriage(unittest.TestCase):
             self.assertFalse(out["verification"]["commit_sha_match"])
 
     def test_apply_triage_blocks_pre_write_sha_mismatch_and_foreign_thread(self) -> None:
+        """OPS-12: apply-triage が書込前に SHA 不一致と外部スレッド ID を遮断する。"""
         mutations_called = 0
 
         def make_runner(remote_head: str, thread_ids: list[str]):
@@ -1183,6 +1195,7 @@ class TestPrOpsApplyTriage(unittest.TestCase):
             self.assertIn("1234567890abcdef1234567890abcdef12345678", out["summary_preview"])
 
     def test_apply_triage_membership_check_uses_id_only_query_without_comment_limit(self) -> None:
+        """OPS-13: apply-triage のスレッド所属確認が ID のみのクエリでコメント上限を避ける。"""
         def fake_runner(cmd: list[str], cwd: Path, input_text: str | None) -> pr_ops.CmdResult:
             if cmd[:4] == ["git", "remote", "get-url", "origin"]:
                 return pr_ops.CmdResult(0, "https://github.com/octo/repo.git\n", "")
@@ -1232,6 +1245,7 @@ class TestPrOpsApplyTriage(unittest.TestCase):
             self.assertTrue(json.loads(stdout)["ok"])
 
     def test_apply_triage_fork_fallback_resolves_origin_pr_when_implicit_gh_fails(self) -> None:
+        """OPS-14: apply-triage が fork ブランチで implicit 解決失敗時に origin 側 PR へフォールバックする。"""
         observed_cmds: list[list[str]] = []
 
         def fake_runner(cmd: list[str], cwd: Path, input_text: str | None) -> pr_ops.CmdResult:
@@ -1305,6 +1319,7 @@ class TestPrOpsApplyTriage(unittest.TestCase):
 
 class TestPrOpsCommitPush(unittest.TestCase):
     def test_commit_push_real_git_repo_success_and_guards(self) -> None:
+        """OPS-15: commit-push が実 git リポジトリで成功し保護ブランチと危険入力を拒否する。"""
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
             work, bare = _init_git_repo_with_bare_remote(tmp_dir, branch="feat/pr-ops-test")
@@ -1526,9 +1541,166 @@ class TestPrOpsCommitPush(unittest.TestCase):
             )
             self.assertEqual(code, 2)
 
+    def test_ops_16_commit_push_uses_explicit_branch_refspec_with_remote_push_config(self) -> None:
+        """OPS-16: remote.origin.push に別宛先があっても同名ブランチ refspec へ push する。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            work, bare = _init_git_repo_with_bare_remote(tmp_dir, branch="feat/pr-ops-test")
+            msg_file = tmp_dir / "commit_msg.txt"
+            msg_file.write_text("feat: explicit refspec\n", encoding="utf-8", newline="\n")
+            subprocess.run(
+                ["git", "-C", str(work), "config", "remote.origin.push", "refs/heads/feat/pr-ops-test:refs/heads/main"],
+                check=True,
+                capture_output=True,
+            )
+            main_before = subprocess.run(
+                ["git", "--git-dir", str(bare), "rev-parse", "refs/heads/main"],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+            (work / "push-target.txt").write_text("target\n", encoding="utf-8", newline="\n")
+
+            code, stdout, stderr = _run_cli_capture(
+                [
+                    "commit-push",
+                    "--cwd",
+                    str(work),
+                    "--files",
+                    "push-target.txt",
+                    "--message-file",
+                    str(msg_file),
+                    "-u",
+                ]
+            )
+
+            self.assertEqual(code, 0, stderr)
+            out = json.loads(stdout)
+            main_after = subprocess.run(
+                ["git", "--git-dir", str(bare), "rev-parse", "refs/heads/main"],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+            feature_after = subprocess.run(
+                ["git", "--git-dir", str(bare), "rev-parse", "refs/heads/feat/pr-ops-test"],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+            self.assertEqual(main_after, main_before)
+            self.assertEqual(feature_after, out["commit_sha"])
+
+    def test_ops_17_commit_push_rejects_implicit_delete_in_file_to_dir_replacement(self) -> None:
+        """OPS-17: ファイルからディレクトリへの置換で指定外の旧ファイル削除を混入させない。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            work, _bare = _init_git_repo_with_bare_remote(tmp_dir, branch="feat/pr-ops-test")
+            msg_file = tmp_dir / "commit_msg.txt"
+            msg_file.write_text("feat: replace config\n", encoding="utf-8", newline="\n")
+            (work / "config").write_text("legacy=true\n", encoding="utf-8", newline="\n")
+            subprocess.run(["git", "-C", str(work), "add", "config"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(work), "commit", "-m", "add legacy config"], check=True, capture_output=True)
+            (work / "config").unlink()
+            (work / "config").mkdir()
+            (work / "config" / "default.yml").write_text("enabled: true\n", encoding="utf-8", newline="\n")
+
+            code, _stdout, _stderr = _run_cli_capture(
+                [
+                    "commit-push",
+                    "--cwd",
+                    str(work),
+                    "--files",
+                    "config/default.yml",
+                    "--message-file",
+                    str(msg_file),
+                    "--no-push",
+                ]
+            )
+
+            self.assertEqual(code, 2)
+            staged_after = subprocess.run(
+                ["git", "-C", str(work), "diff", "--cached", "--name-only"],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.splitlines()
+            self.assertEqual(staged_after, [])
+
+    def test_ops_18_commit_push_rejects_implicit_delete_in_dir_to_file_replacement(self) -> None:
+        """OPS-18: ディレクトリからファイルへの置換で指定外の配下ファイル削除を混入させない。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            work, _bare = _init_git_repo_with_bare_remote(tmp_dir, branch="feat/pr-ops-test")
+            msg_file = tmp_dir / "commit_msg.txt"
+            msg_file.write_text("feat: replace config dir\n", encoding="utf-8", newline="\n")
+            (work / "config").mkdir()
+            (work / "config" / "default.yml").write_text("enabled: true\n", encoding="utf-8", newline="\n")
+            subprocess.run(["git", "-C", str(work), "add", "config/default.yml"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(work), "commit", "-m", "add config directory"], check=True, capture_output=True)
+            (work / "config" / "default.yml").unlink()
+            (work / "config").rmdir()
+            (work / "config").write_text("legacy=true\n", encoding="utf-8", newline="\n")
+
+            code, _stdout, _stderr = _run_cli_capture(
+                [
+                    "commit-push",
+                    "--cwd",
+                    str(work),
+                    "--files",
+                    "config",
+                    "--message-file",
+                    str(msg_file),
+                    "--no-push",
+                ]
+            )
+
+            self.assertEqual(code, 2)
+            staged_after = subprocess.run(
+                ["git", "-C", str(work), "diff", "--cached", "--name-only"],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.splitlines()
+            self.assertEqual(staged_after, [])
+
+    def test_ops_19_commit_push_accepts_literal_bracket_path(self) -> None:
+        """OPS-19: 角括弧を含む実在ファイルを glob 展開せずコミットできる。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            work, _bare = _init_git_repo_with_bare_remote(tmp_dir, branch="feat/pr-ops-test")
+            msg_file = tmp_dir / "commit_msg.txt"
+            msg_file.write_text("feat: add bracket route\n", encoding="utf-8", newline="\n")
+            target = work / "app" / "[id]" / "page.tsx"
+            target.parent.mkdir(parents=True)
+            target.write_text("export default function Page() {}\n", encoding="utf-8", newline="\n")
+
+            code, stdout, stderr = _run_cli_capture(
+                [
+                    "commit-push",
+                    "--cwd",
+                    str(work),
+                    "--files",
+                    "app/[id]/page.tsx",
+                    "--message-file",
+                    str(msg_file),
+                    "--no-push",
+                ]
+            )
+
+            self.assertEqual(code, 0, stderr)
+            self.assertTrue(json.loads(stdout)["ok"])
+            committed = subprocess.run(
+                ["git", "-C", str(work), "diff", "--name-only", "HEAD^", "HEAD"],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.splitlines()
+            self.assertEqual(committed, ["app/[id]/page.tsx"])
+
 
 class TestPrOpsControlChars(unittest.TestCase):
-    """想定外 ASCII 制御文字・単独 CR の検出・許容仕様 (CTRL-01〜CTRL-05) を検証する。"""
+    """想定外 ASCII 制御文字・単独 CR の検出・許容仕様 (CTRL-01〜CTRL-06) を検証する。"""
 
     def test_ctrl_01_validate_text_hygiene_rejects_control_chars_and_allows_lf_tab_crlf(self) -> None:
         invalid_cases = [

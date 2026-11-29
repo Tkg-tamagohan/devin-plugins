@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""pr_guardrails.py の単体テストおよび invariant-gate 結合テスト（PRG-UT-01〜PRG-UT-18）。"""
+"""pr_guardrails.py の単体テストおよび invariant-gate 結合テスト（PRG-UT-01〜PRG-UT-19）。"""
 
 from __future__ import annotations
 
@@ -574,6 +574,20 @@ class PrGuardrailsTests(unittest.TestCase):
         self.assertGreaterEqual(len(payload["warnings"]), 2)
         self.assertEqual(c_strict, 2)
         self.assertIn("[ERROR]", e_strict)
+
+    def test_prg_ut_19_render_rejects_ambiguous_field_delimiter(self) -> None:
+        """PRG-UT-19: フィールド値にフィールド区切りと同じ文字列がある入力を投稿前に拒否する。"""
+        bad_cases = [
+            [{"rule": "例: `名前 | 理由: 本文` の書式を維持する"}],
+            [{"scope": "| ルール: 先頭が区切りに見える", "rule": "通常ルール"}],
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            for idx, items in enumerate(bad_cases):
+                items_path = _write_json(Path(tmp) / f"ambiguous_{idx}.json", items)
+                code, stdout, stderr = _run_cli(["render", "--items", items_path])
+                self.assertEqual(code, 2, f"case {idx} should fail with exit 2")
+                self.assertEqual(stdout, "")
+                self.assertIn("区切り", stderr)
 
 
 if __name__ == "__main__":
