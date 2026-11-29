@@ -102,7 +102,8 @@ PYTHONUTF8=1 PYTHONIOENCODING=utf-8 python <このスキルのディレクトリ
 
 3. 反映完了後、`apply-triage` の `verification` 出力と合わせて以下を確認し、結果を表で報告する。
    - `verification.unresolved_thread_ids` が事前合意済みの `"resolve": false` スレッド ID 集合（通常は空集合 `[]`）と一致し、かつ `requested_resolves_applied == true`、`head_unchanged_during_apply == true`、`commit_sha_match == true`、`guardrails_strict_ok == true`、`control_char_found == false` であること。
-   - `verification.ufffd_found` は外部レビュー本文など自分が書き込んでいない本文を含む観測値なので、`true` だけでは失敗とみなさない。自分が書き込んだ返信は GraphQL 応答本文と入力本文の一致で検証する。
+   - `verification.ufffd_found` は外部レビュー本文など自分が書き込んでいない本文を含む観測値なので、`true` だけでは失敗とみなさない。
+     自分が書き込んだ返信は GraphQL 応答本文と入力本文の一致で検証する。
    - トリアージ対応の追加コミットで提供範囲やテスト結果が変わった場合は、マージ前に `git diff origin/<base>..HEAD` と突き合わせた PR 本文を UTF-8 ファイルへ書き出して `gh pr edit --body-file` で更新し、制御文字と `U+FFFD` が 0 件であることを確認する。
    - `git status -sb` がクリーンであること、および一時ファイルが残存していないことを確認する。
 
