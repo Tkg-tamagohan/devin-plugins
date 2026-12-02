@@ -1310,5 +1310,29 @@ class TestPrepareReviewContext(unittest.TestCase):
             self.assertIn("docs/guide.md", ctx.substantive_files)
 
 
+    def test_ecr_47_changed_discovered_governance_target_is_not_generated_excluded(self) -> None:
+        """ECR-47: 検出済み規約の実変更パスは命名パターンに一致しなくても generated 除外しない。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_git_repo(repo)
+            (repo / ".gitattributes").write_text("docs/review/policy.md linguist-generated\n", encoding="utf-8")
+            (repo / "docs" / "review").mkdir(parents=True)
+            (repo / "docs" / "review" / "policy.md").write_text("base rule\n", encoding="utf-8")
+            (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "init")
+            (repo / "docs" / "review" / "policy.md").write_text("changed rule\n", encoding="utf-8")
+
+            with mock.patch.object(
+                prc,
+                "discover_governance_docs",
+                return_value=["docs/review/policy.md"],
+            ):
+                ctx = prc.build_review_context(repo_root=repo, mode="working-tree", target="HEAD")
+
+            self.assertIn("docs/review/policy.md", ctx.substantive_files)
+            self.assertNotIn("docs/review/policy.md", ctx.excluded_generated)
+
+
 if __name__ == "__main__":
     unittest.main()

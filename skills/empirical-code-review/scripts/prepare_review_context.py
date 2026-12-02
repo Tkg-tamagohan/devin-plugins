@@ -1627,6 +1627,7 @@ def build_review_context(
                 ]
     warnings.extend(governance_warnings)
 
+    governance_required_paths.update(set(governance_docs).intersection(all_changed))
     generated_set -= governance_required_paths
     lockfile_set -= governance_required_paths
     binary_set -= governance_required_paths
