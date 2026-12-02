@@ -123,6 +123,15 @@ class ReviewContextError(RuntimeError):
     """プリフライト収集時の実行エラー。"""
 
 
+@dataclass(frozen=True)
+class StatusEntry:
+    """git status --porcelain=v1 -z の 1 エントリ。"""
+
+    xy: str
+    path: str
+    old_path: str | None = None
+
+
 @dataclass
 class RenameEntry:
     """-M または diff ヘッダで検出されたリネームまたは移動ファイル。"""
@@ -277,8 +286,8 @@ def validate_pr_ref(pr_ref: str) -> str:
     )
 
 
-def git_status_porcelain(repo_root: Path, timeout: int = DEFAULT_TIMEOUT_SECONDS) -> list[str]:
-    """git status --porcelain=v1 -z のエントリを引用符なしの行形式へ正規化して返す。"""
+def git_status_porcelain(repo_root: Path, timeout: int = DEFAULT_TIMEOUT_SECONDS) -> list[StatusEntry]:
+    """git status --porcelain=v1 -z のエントリを引用符なしの構造化形式で返す。"""
     res = _run_cmd(
         ["git", "-c", "core.quotePath=false", "status", "--porcelain=v1", "-z", "-uall"],
         cwd=repo_root,
@@ -291,7 +300,7 @@ def git_status_porcelain(repo_root: Path, timeout: int = DEFAULT_TIMEOUT_SECONDS
     if entries and entries[-1] == "":
         entries.pop()
 
-    lines: list[str] = []
+    status_entries: list[StatusEntry] = []
     i = 0
     while i < len(entries):
         entry = entries[i]
@@ -301,29 +310,25 @@ def git_status_porcelain(repo_root: Path, timeout: int = DEFAULT_TIMEOUT_SECONDS
         xy = entry[:2]
         path = entry[3:]
         # -z 形式の rename/copy は「XY 新パス\0旧パス\0」の順で返る。
+        old_path: str | None = None
         if "R" in xy or "C" in xy:
             if i < len(entries):
                 old_path = entries[i]
                 i += 1
-                lines.append(f"{xy} {old_path} -> {path}")
-            else:
-                lines.append(f"{xy} {path}")
-        else:
-            lines.append(f"{xy} {path}")
-    return lines
+        status_entries.append(StatusEntry(xy=xy, path=path, old_path=old_path))
+    return status_entries
 
 
-def _extract_porcelain_paths(status_lines: list[str]) -> list[str]:
-    """git status --porcelain=v1 の行一覧から対象ファイルパスを抽出する。"""
-    paths: list[str] = []
-    for line in status_lines:
-        if len(line) < 4:
-            continue
-        payload = line[3:]
-        if " -> " in payload:
-            payload = payload.split(" -> ", 1)[1]
-        paths.append(_normalize_rel_path(payload))
-    return sorted(set(paths))
+def render_status_entry(entry: StatusEntry) -> str:
+    """status エントリを人が読む行形式へ変換する。"""
+    if entry.old_path is not None:
+        return f"{entry.xy} {entry.old_path} -> {entry.path}"
+    return f"{entry.xy} {entry.path}"
+
+
+def _extract_porcelain_paths(status_entries: list[StatusEntry]) -> list[str]:
+    """git status の構造化エントリから対象ファイルパスを抽出する。"""
+    return sorted({_normalize_rel_path(entry.path) for entry in status_entries})
 
 
 def capture_worktree_snapshot(
@@ -334,10 +339,11 @@ def capture_worktree_snapshot(
 
     .env や秘密鍵などの機密パスは内容を読み込まず stat メタデータのみで変化を検知する。
     """
-    status_lines = git_status_porcelain(repo_root, timeout=timeout)
+    status_entries = git_status_porcelain(repo_root, timeout=timeout)
+    status_lines = [render_status_entry(entry) for entry in status_entries]
     file_digests: dict[str, tuple[int | None, str | None]] = {}
 
-    for rel in _extract_porcelain_paths(status_lines):
+    for rel in _extract_porcelain_paths(status_entries):
         full_path = repo_root / rel
         if full_path.is_symlink():
             try:
@@ -1082,11 +1088,11 @@ def _collect_working_tree_diff(
     timeout: int,
 ) -> tuple[list[str], list[RenameEntry], list[RenameEntry], list[str], set[str], str]:
     """--working-tree モードの未コミット変更と未追跡ファイルを収集する。"""
-    status_lines = git_status_porcelain(repo_root, timeout=timeout)
+    status_entries = git_status_porcelain(repo_root, timeout=timeout)
     untracked = sorted(
-        _normalize_rel_path(line[3:])
-        for line in status_lines
-        if line.startswith("?? ")
+        _normalize_rel_path(entry.path)
+        for entry in status_entries
+        if entry.xy == "??"
     )
 
     if has_head_commit(repo_root, timeout=timeout):

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -873,15 +874,41 @@ class TestPrepareReviewContext(unittest.TestCase):
             _git(repo, "add", "-A")
             (repo / "new untracked with space.py").write_text("eval('1 + 1')\n", encoding="utf-8")
 
-            status_lines = prc.git_status_porcelain(repo)
-            self.assertIn("R  old name.txt -> new name.txt", status_lines)
-            self.assertIn("?? new untracked with space.py", status_lines)
+            status_entries = prc.git_status_porcelain(repo)
+            self.assertTrue(
+                any(e.xy.startswith("R") and e.old_path == "old name.txt" and e.path == "new name.txt" for e in status_entries)
+            )
+            self.assertTrue(any(e.xy == "??" and e.path == "new untracked with space.py" for e in status_entries))
+            self.assertIn(
+                "R  old name.txt -> new name.txt",
+                [prc.render_status_entry(e) for e in status_entries],
+            )
 
             ctx = prc.build_review_context(repo_root=repo, mode="working-tree", target="HEAD")
             self.assertTrue(any(r.new_path == "new name.txt" for r in ctx.pure_renames))
             self.assertIn("new untracked with space.py", ctx.untracked_files)
             self.assertIn("new untracked with space.py", ctx.substantive_files)
             self.assertTrue(any(h.file == "new untracked with space.py" for h in ctx.dangerous_api_hints))
+
+    @unittest.skipIf(os.name == "nt", "Windows では > をファイル名に使えない")
+    def test_ecr_27_status_path_containing_arrow_is_not_split(self) -> None:
+        """ECR-27: ファイル名中の矢印文字列を rename 区切りと誤認せず、snapshot の対象パスへ保持する。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_git_repo(repo)
+            (repo / "base.txt").write_text("base\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "init")
+
+            arrow_path = "arrow -> target.py"
+            (repo / arrow_path).write_text("print('ok')\n", encoding="utf-8")
+
+            status_entries = prc.git_status_porcelain(repo)
+            self.assertTrue(any(e.xy == "??" and e.path == arrow_path for e in status_entries))
+
+            _status_lines, digests, _index = prc.capture_worktree_snapshot(repo)
+            self.assertIn(arrow_path, digests)
+            self.assertNotIn("target.py", digests)
 
 
 if __name__ == "__main__":
