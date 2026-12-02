@@ -594,8 +594,9 @@ def parse_diff_metadata(
         nonlocal current_old, current_new, rename_from, rename_to, similarity, old_mode, new_mode, has_hunk, is_binary
         if not file_open:
             return
-        if is_binary and current_new is not None:
-            binaries.add(current_new)
+        binary_path = rename_to if rename_to is not None else current_new
+        if is_binary and binary_path is not None:
+            binaries.add(binary_path)
         if rename_from is not None and rename_to is not None:
             sim = similarity if similarity is not None else (100 if not has_hunk else 0)
             mode_changed = old_mode is not None and new_mode is not None and old_mode != new_mode
@@ -625,7 +626,7 @@ def parse_diff_metadata(
         elif raw_line.startswith("rename to "):
             rename_to = _unquote_git_path(raw_line[len("rename to ") :])
         elif raw_line.startswith("+++ "):
-            plus_rest = raw_line[4:]
+            plus_rest = raw_line[4:].removesuffix("\t")
             if plus_rest == "/dev/null":
                 current_new = None
             else:
@@ -748,7 +749,7 @@ def discover_governance_docs(repo_root: Path, changed_files: list[str]) -> list[
     repo_root_resolved = repo_root.resolve()
 
     def add_file(target: Path) -> None:
-        if not target.is_file():
+        if target.is_symlink() or not target.is_file():
             return
         try:
             canonical = target.resolve(strict=True)
@@ -768,7 +769,10 @@ def discover_governance_docs(repo_root: Path, changed_files: list[str]) -> list[
             rel = output_target.relative_to(repo_root_resolved)
         except ValueError:
             return
-        found.add(_normalize_rel_path(str(rel)))
+        rel_posix = rel.as_posix()
+        if decision_hygiene.classify_secret_path(rel_posix) is not None:
+            return
+        found.add(_normalize_rel_path(rel_posix))
 
     for directory in candidate_dirs:
         if not directory.is_dir():
@@ -819,7 +823,7 @@ def read_governance_docs_from_worktree(
         except OSError:
             continue
         text, truncated = _decode_governance_doc_bytes(raw)
-        contents[rel] = text
+        contents[rel] = decision_hygiene.mask_secret(text)
         if truncated:
             warnings.append(f"規約文書 {rel} はサイズ上限のため先頭部分のみ取得しました。")
     return contents, warnings
@@ -867,6 +871,60 @@ def _is_governance_doc_path(rel: str, candidate_dirs: set[str]) -> bool:
     return False
 
 
+def _resolve_git_link_target(link_path: str, target: str) -> str | None:
+    """Git ツリー内の symlink ターゲットをリポジトリ境界内で字句解決する。"""
+    if not target or target.startswith("/") or "\x00" in target:
+        return None
+    parts = link_path.split("/")[:-1]
+    for part in target.split("/"):
+        if part in {"", "."}:
+            continue
+        if part == "..":
+            if not parts:
+                return None
+            parts.pop()
+        else:
+            parts.append(part)
+    return "/".join(parts) if parts else None
+
+
+def _resolve_revision_blob_path(
+    repo_root: Path,
+    source_rev: str,
+    rel: str,
+    entries: dict[str, tuple[str, str]],
+    *,
+    timeout: int,
+) -> str | None:
+    """対象リビジョンのツリー内だけで symlink を解決し、通常 blob のパスを返す。"""
+    current = rel
+    seen: set[str] = set()
+    for _depth in range(16):
+        entry = entries.get(current)
+        if entry is None:
+            return None
+        mode, object_type = entry
+        if object_type != "blob":
+            return None
+        if mode != "120000":
+            return current if mode.startswith("100") else None
+        if current in seen:
+            return None
+        seen.add(current)
+        show = _run_cmd(
+            ["git", "show", f"{source_rev}:{current}"],
+            cwd=repo_root,
+            timeout=timeout,
+        )
+        if show.returncode != 0:
+            return None
+        resolved = _resolve_git_link_target(current, show.stdout)
+        if resolved is None:
+            return None
+        current = resolved
+    return None
+
+
 def discover_governance_docs_at_revision(
     repo_root: Path,
     source_rev: str,
@@ -886,24 +944,47 @@ def discover_governance_docs_at_revision(
         return [], {}, ["対象リビジョンのツリー取得に失敗したため規約文書を取得できませんでした。"]
 
     candidate_dirs = _candidate_dir_relpaths(changed_files)
-    entries = tree.stdout.split("\0")
-    doc_paths: set[str] = set()
-    for entry in entries:
+    entries: dict[str, tuple[str, str]] = {}
+    for entry in tree.stdout.split("\0"):
         if not entry or "\t" not in entry:
             continue
         meta, rel = entry.split("\t", 1)
         fields = meta.split()
-        if len(fields) < 2 or fields[1] != "blob" or fields[0] == "120000":
+        if len(fields) < 3:
             continue
-        rel = _normalize_rel_path(rel)
-        if _is_governance_doc_path(rel, candidate_dirs):
-            doc_paths.add(rel)
+        entries[_normalize_rel_path(rel)] = (fields[0], fields[1])
+
+    warnings: list[str] = []
+    doc_paths: set[str] = set()
+    content_sources: dict[str, str] = {}
+    seen_source_paths: set[str] = set()
+    for rel, (mode, object_type) in sorted(entries.items()):
+        if object_type != "blob" or not _is_governance_doc_path(rel, candidate_dirs):
+            continue
+        if mode == "120000":
+            source_rel = _resolve_revision_blob_path(repo_root, source_rev, rel, entries, timeout=timeout)
+            if source_rel is None:
+                warnings.append(f"規約文書 {rel} はツリー内で解決できないリンクのため除外しました。")
+                continue
+        elif mode.startswith("100"):
+            source_rel = rel
+        else:
+            continue
+        if decision_hygiene.classify_secret_path(source_rel) is not None:
+            warnings.append(f"規約文書 {rel} の解決先が機密パスに該当するため除外しました。")
+            continue
+        source_key = os.path.normcase(source_rel)
+        if source_key in seen_source_paths:
+            continue
+        seen_source_paths.add(source_key)
+        doc_paths.add(rel)
+        content_sources[rel] = source_rel
 
     contents: dict[str, str] = {}
-    warnings: list[str] = []
     for rel in sorted(doc_paths):
+        source_rel = content_sources[rel]
         show = _run_cmd(
-            ["git", "show", f"{source_rev}:{rel}"],
+            ["git", "show", f"{source_rev}:{source_rel}"],
             cwd=repo_root,
             timeout=timeout,
         )
@@ -912,7 +993,7 @@ def discover_governance_docs_at_revision(
             continue
         raw = show.stdout.encode("utf-8", errors="replace")
         text, truncated = _decode_governance_doc_bytes(raw)
-        contents[rel] = text
+        contents[rel] = decision_hygiene.mask_secret(text)
         if truncated:
             warnings.append(f"規約文書 {rel} はサイズ上限のため先頭部分のみ取得しました。")
     return sorted(doc_paths), contents, warnings
@@ -963,7 +1044,7 @@ def scan_unified_diff_additions(
             in_hunk = False
             continue
         if not in_hunk and raw_line.startswith("+++ "):
-            plus_rest = raw_line[4:]
+            plus_rest = raw_line[4:].removesuffix("\t")
             if plus_rest == "/dev/null":
                 current_file = None
             else:
@@ -1456,7 +1537,13 @@ def build_review_context(
         raise ReviewContextError(f"未対応のモードです: {mode}")
 
     all_changed = sorted(set(paths) | set(untracked_files))
-    all_changed_with_renames = sorted(set(all_changed) | {r.new_path for r in pure_renames})
+    all_changed_with_renames = sorted(
+        set(all_changed)
+        | {r.new_path for r in pure_renames}
+        | {r.old_path for r in pure_renames}
+        | {r.new_path for r in modified_renames}
+        | {r.old_path for r in modified_renames}
+    )
 
     # モードに応じた linguist-generated 属性参照先の決定
     if mode == "working-tree":
@@ -1478,13 +1565,16 @@ def build_review_context(
             )
     if attr_warn:
         warnings.append(attr_warn)
+    if any(p == ".gitattributes" or p.endswith("/.gitattributes") for p in all_changed_with_renames):
+        generated_set = set()
+        warnings.append(
+            "差分に .gitattributes の変更が含まれるため、linguist-generated 除外を無効化しました。"
+        )
 
     lockfile_set = {p for p in all_changed if is_lockfile(p)}
     untracked_binary_set = detect_untracked_binaries(repo_root, untracked_files)
     binary_set = {p for p in all_changed if p in binaries} | untracked_binary_set
 
-    excluded_all = generated_set | lockfile_set | binary_set
-    substantive_files = [p for p in all_changed if p not in excluded_all]
     changed_manifests = [p for p in all_changed_with_renames if is_manifest(p)]
 
     if mode == "working-tree":
@@ -1521,6 +1611,13 @@ def build_review_context(
                     "ローカル作業ツリーの規約には代用していません。"
                 ]
     warnings.extend(governance_warnings)
+
+    governance_path_set = set(governance_docs)
+    generated_set -= governance_path_set
+    lockfile_set -= governance_path_set
+    binary_set -= governance_path_set
+    excluded_all = generated_set | lockfile_set | binary_set
+    substantive_files = [p for p in all_changed if p not in excluded_all]
 
     # 機密ファイルパス自体の変更検出（実値は読まない）
     secret_findings: list[SecretFinding] = []

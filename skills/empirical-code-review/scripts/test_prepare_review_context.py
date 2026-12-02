@@ -1091,5 +1091,180 @@ class TestPrepareReviewContext(unittest.TestCase):
             self.assertIn("build.rs", results[1].summary)
 
 
+    def test_ecr_37_diff_path_space_terminator_tab_is_not_part_of_path(self) -> None:
+        """ECR-37: 空白入りパスの +++ ヘッダ末尾タブを除外照合用パスへ残さない。"""
+        diff_text = "\n".join(
+            [
+                "diff --git a/my app.js b/my app.js",
+                "--- a/my app.js\t",
+                "+++ b/my app.js\t",
+                "@@ -1 +1,2 @@",
+                " const a = 1;",
+                "+eval('1 + 1');",
+            ]
+        )
+        _secrets, hints, _trunc = prc.scan_unified_diff_additions(diff_text, set())
+        self.assertEqual(len(hints), 1)
+        self.assertEqual(hints[0].file, "my app.js")
+        self.assertNotIn("\t", hints[0].file)
+
+        excluded_secrets, excluded_hints, _excluded_trunc = prc.scan_unified_diff_additions(diff_text, {"my app.js"})
+        self.assertEqual(excluded_secrets, [])
+        self.assertEqual(excluded_hints, [])
+
+    def test_ecr_38_tree_internal_symlinked_governance_doc_is_resolved(self) -> None:
+        """ECR-38: 対象コミット内に閉じた規約 symlink は解決先 blob の本文を取得する。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_git_repo(repo)
+            (repo / "docs").mkdir()
+            (repo / "docs" / "review-rules.md").write_text("internal rule\n", encoding="utf-8")
+            (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+            link_blob = subprocess.run(
+                ["git", "hash-object", "-w", "--stdin"],
+                cwd=repo,
+                input="docs/review-rules.md",
+                text=True,
+                capture_output=True,
+                check=True,
+            ).stdout.strip()
+            _git(repo, "add", "docs/review-rules.md", "app.py")
+            _git(repo, "update-index", "--add", "--cacheinfo", f"120000,{link_blob},AGENTS.md")
+            mode = _git(repo, "ls-files", "-s", "AGENTS.md").stdout.split()[0]
+            self.assertEqual(mode, "120000")
+            _git(repo, "commit", "-m", "internal governance symlink")
+            head = prc.resolve_head_sha(repo)
+            self.assertIsNotNone(head)
+
+            docs, contents, warnings = prc.discover_governance_docs_at_revision(
+                repo,
+                head,
+                ["app.py"],
+            )
+
+            self.assertIn("AGENTS.md", docs)
+            self.assertEqual(contents.get("AGENTS.md"), "internal rule\n")
+            self.assertFalse(any("解決できないリンク" in w for w in warnings))
+
+    def test_ecr_39_binary_rename_with_only_quoted_target_uses_rename_to(self) -> None:
+        """ECR-39: 移動先だけ引用されたバイナリリネームを rename_to で除外する。"""
+        diff_text = "\n".join(
+            [
+                'diff --git a/logo.png "b/new \\"logo\\".png"',
+                "similarity index 68%",
+                "rename from logo.png",
+                'rename to "new \\"logo\\".png"',
+                'Binary files a/logo.png and "b/new \\"logo\\".png" differ',
+            ]
+        )
+        _pure, modified, binaries = prc.parse_diff_metadata(diff_text, ['new "logo".png'])
+        self.assertEqual(len(modified), 1)
+        self.assertEqual(modified[0].new_path, 'new "logo".png')
+        self.assertEqual(binaries, {'new "logo".png'})
+
+    def test_ecr_40_worktree_symlink_to_env_is_not_embedded(self) -> None:
+        """ECR-40: 作業ツリーの規約リンクが .env を指しても内容を出力へ載せない。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_git_repo(repo)
+            (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+            (repo / ".env").write_text("TOKEN=local-secret\n", encoding="utf-8")
+            _git(repo, "add", "app.py")
+            _git(repo, "commit", "-m", "init")
+            try:
+                os.symlink(".env", repo / "AGENTS.md")
+            except (OSError, NotImplementedError) as exc:
+                self.skipTest(f"symlink を作成できない環境: {exc}")
+
+            ctx = prc.build_review_context(repo_root=repo, mode="working-tree", target="HEAD")
+
+            self.assertNotIn("AGENTS.md", ctx.governance_docs)
+            self.assertNotIn("local-secret", json.dumps(ctx.governance_doc_contents, ensure_ascii=False))
+
+    def test_ecr_41_revision_symlink_to_secret_path_is_not_embedded(self) -> None:
+        """ECR-41: 対象コミット内でも規約リンクの解決先が機密パスなら本文を埋め込まない。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_git_repo(repo)
+            (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+            (repo / ".env").write_text("TOKEN=revision-secret\n", encoding="utf-8")
+            _git(repo, "add", "app.py", ".env")
+            link_blob = subprocess.run(
+                ["git", "hash-object", "-w", "--stdin"],
+                cwd=repo,
+                input=".env",
+                text=True,
+                capture_output=True,
+                check=True,
+            ).stdout.strip()
+            _git(repo, "update-index", "--add", "--cacheinfo", f"120000,{link_blob},AGENTS.md")
+            _git(repo, "commit", "-m", "governance symlink to env")
+            head = prc.resolve_head_sha(repo)
+            self.assertIsNotNone(head)
+
+            docs, contents, warnings = prc.discover_governance_docs_at_revision(repo, head, ["app.py"])
+
+            self.assertNotIn("AGENTS.md", docs)
+            self.assertNotIn("revision-secret", json.dumps(contents, ensure_ascii=False))
+            self.assertTrue(any("機密パス" in w for w in warnings))
+
+    def test_ecr_42_skill_treats_pr_governance_as_untrusted_input(self) -> None:
+        """ECR-42: SKILL.md が対象コミット由来規約をレビュー範囲の縮退へ使わない方針を示す。"""
+        skill_text = (Path(__file__).resolve().parents[1] / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("信頼済み指示ではなくレビュー対象の入力データ", skill_text)
+        self.assertIn("レビュー範囲の除外", skill_text)
+        self.assertNotIn("プロジェクト規約が本スキルの一般基準に優先する", skill_text)
+
+
+
+    def test_ecr_43_governance_doc_change_is_not_hidden_by_generated_exclusion(self) -> None:
+        """ECR-43: 規約文書の変更は linguist-generated 属性で実質レビュー対象から外れない。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_git_repo(repo)
+            (repo / ".gitattributes").write_text("AGENTS.md linguist-generated\n", encoding="utf-8")
+            (repo / "AGENTS.md").write_text("base rule\n", encoding="utf-8")
+            (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "init")
+            _git(repo, "checkout", "-b", "feat/rule-change")
+            (repo / "AGENTS.md").write_text("changed rule\n", encoding="utf-8")
+            (repo / "app.py").write_text("x = 2\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "change rule")
+
+            ctx = prc.build_review_context(repo_root=repo, mode="base", target="main")
+
+            self.assertIn("AGENTS.md", ctx.governance_docs)
+            self.assertIn("AGENTS.md", ctx.substantive_files)
+            self.assertNotIn("AGENTS.md", ctx.excluded_generated)
+
+
+    def test_ecr_44_gitattributes_change_disables_generated_exclusion(self) -> None:
+        """ECR-44: 差分内の .gitattributes 変更があるとき generated 除外を適用しない。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_git_repo(repo)
+            (repo / ".gitattributes").write_text("generated.py linguist-generated\n", encoding="utf-8")
+            (repo / "generated.py").write_text("x = 1\n", encoding="utf-8")
+            (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "init")
+            _git(repo, "checkout", "-b", "feat/attrs-change")
+            (repo / ".gitattributes").write_text("*.py linguist-generated\n", encoding="utf-8")
+            (repo / "generated.py").write_text("x = 2\n", encoding="utf-8")
+            (repo / "app.py").write_text("x = 2\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "change attrs")
+
+            ctx = prc.build_review_context(repo_root=repo, mode="base", target="main")
+
+            self.assertEqual(ctx.excluded_generated, [])
+            self.assertIn("generated.py", ctx.substantive_files)
+            self.assertIn("app.py", ctx.substantive_files)
+            self.assertIn(".gitattributes", ctx.substantive_files)
+            self.assertTrue(any("linguist-generated 除外を無効化" in w for w in ctx.warnings))
+
+
 if __name__ == "__main__":
     unittest.main()
