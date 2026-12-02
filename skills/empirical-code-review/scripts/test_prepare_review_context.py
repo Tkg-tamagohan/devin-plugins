@@ -328,7 +328,7 @@ class TestPrepareReviewContext(unittest.TestCase):
         self.assertEqual(cm.exception.code, 2)
 
     def test_ecr_09_readonly_check_flags_and_mypy_not_autorun(self) -> None:
-        """ECR-09: Ruff/Cargo/tsc に非破壊フラグが付与され、mypy はプラグイン実行防止のため自動実行しない。"""
+        """ECR-09: Ruff/Cargo/tsc に非破壊フラグが付与され、Cargo と mypy は対象コード実行防止のため自動実行しない。"""
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
             _init_git_repo(repo)
@@ -346,6 +346,7 @@ class TestPrepareReviewContext(unittest.TestCase):
             self.assertIn("--locked", by_name["Rust コンパイル確認"][0])
             self.assertIn("--offline", by_name["Rust コンパイル確認"][0])
             self.assertIn("--incremental", by_name["TypeScript 型チェック"][0])
+            self.assertFalse(by_name["Rust コンパイル確認"][1])
             self.assertFalse(by_name["Mypy 型チェック"][1])
 
             results, dirty, _ = prc.execute_checks(
@@ -909,6 +910,185 @@ class TestPrepareReviewContext(unittest.TestCase):
             _status_lines, digests, _index = prc.capture_worktree_snapshot(repo)
             self.assertIn(arrow_path, digests)
             self.assertNotIn("target.py", digests)
+
+    def test_ecr_28_initial_commit_working_tree_includes_unstaged_edits(self) -> None:
+        """ECR-28: 初回コミット前でもステージ後の未ステージ編集を差分スキャンへ含める。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_git_repo(repo)
+            (repo / "app.js").write_text("const a = 1;\n", encoding="utf-8")
+            _git(repo, "add", "app.js")
+            (repo / "app.js").write_text("const a = 1;\neval('1 + 1');\n", encoding="utf-8")
+
+            ctx = prc.build_review_context(repo_root=repo, mode="working-tree", target="HEAD")
+
+            self.assertIn("app.js", ctx.substantive_files)
+            self.assertTrue(any(h.file == "app.js" and h.line == 2 for h in ctx.dangerous_api_hints))
+
+    def test_ecr_29_raw_and_numstat_z_preserve_special_paths(self) -> None:
+        """ECR-29: raw/numstat の -z 形式で引用符・空白を含むパスを構造化保持する。"""
+        raw_output = ':100644 100644 abc1234 def5678 M\0Say "Hello".svg\0'
+        paths, pure, modified = prc.parse_raw_diff(raw_output)
+        self.assertEqual(paths, ['Say "Hello".svg'])
+        self.assertEqual(pure, [])
+        self.assertEqual(modified, [])
+
+        numstat_output = "-\t-\t\0old image.png\0new image.png\0"
+        self.assertEqual(prc.parse_numstat_binaries(numstat_output), {"new image.png"})
+
+    def test_ecr_30_mode_only_rename_is_modified_in_local_diff(self) -> None:
+        """ECR-30: 実 Git でモード変更だけを伴う R100 リネームを純粋リネームから外す。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_git_repo(repo)
+            script = repo / "deploy.sh"
+            script.write_text("#!/bin/sh\necho deploy\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "update-index", "--chmod=+x", "deploy.sh")
+            _git(repo, "commit", "-m", "init")
+            _git(repo, "checkout", "-b", "feat/rename-mode")
+
+            _git(repo, "mv", "deploy.sh", "release.sh")
+            _git(repo, "update-index", "--chmod=-x", "release.sh")
+            _git(repo, "commit", "-m", "rename and chmod")
+
+            ctx = prc.build_review_context(repo_root=repo, mode="base", target="main")
+            self.assertEqual(ctx.pure_renames, [])
+            self.assertEqual(len(ctx.modified_renames), 1)
+            self.assertIn("release.sh", ctx.substantive_files)
+
+    def test_ecr_31_pr_binary_path_with_spaces_uses_known_file_list(self) -> None:
+        """ECR-31: PR の空白入りバイナリパスを gh のファイル一覧と照合して除外する。"""
+        diff_text = "\n".join(
+            [
+                "diff --git a/My Logo.png b/My Logo.png",
+                "Binary files a/My Logo.png and b/My Logo.png differ",
+            ]
+        )
+        pure, modified, binaries = prc.parse_diff_metadata(diff_text, ["My Logo.png"])
+        self.assertEqual(pure, [])
+        self.assertEqual(modified, [])
+        self.assertEqual(binaries, {"My Logo.png"})
+
+    def test_ecr_32_untracked_binary_is_excluded_from_substantive_files(self) -> None:
+        """ECR-32: 未追跡バイナリを内容スキャンせず excluded_binaries へ分類する。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_git_repo(repo)
+            (repo / "README.md").write_text("# demo\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "init")
+
+            (repo / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR")
+            ctx = prc.build_review_context(repo_root=repo, mode="working-tree", target="HEAD")
+
+            self.assertIn("logo.png", ctx.excluded_binaries)
+            self.assertNotIn("logo.png", ctx.substantive_files)
+
+    def test_ecr_33_mnemonic_prefix_config_does_not_contaminate_hint_paths(self) -> None:
+        """ECR-33: diff.mnemonicPrefix=true 環境でも危険 API ヒントを実パスで返す。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_git_repo(repo)
+            _git(repo, "config", "diff.mnemonicPrefix", "true")
+            (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "init")
+
+            (repo / "app.py").write_text("x = 1\neval('1 + 1')\n", encoding="utf-8")
+            ctx = prc.build_review_context(repo_root=repo, mode="working-tree", target="HEAD")
+
+            self.assertTrue(any(h.file == "app.py" for h in ctx.dangerous_api_hints))
+            self.assertFalse(any(h.file.startswith(("w/", "c/", "i/")) for h in ctx.dangerous_api_hints))
+
+    def test_ecr_34_pr_governance_docs_come_from_pr_head_revision(self) -> None:
+        """ECR-34: --pr の規約文書はローカル作業ツリーではなく対象 head リビジョンから取得する。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_git_repo(repo)
+            (repo / "AGENTS.md").write_text("main rule\n", encoding="utf-8")
+            (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "init")
+            _git(repo, "checkout", "-b", "feat/rules")
+            (repo / "AGENTS.md").write_text("pr branch rule\n", encoding="utf-8")
+            (repo / "app.py").write_text("x = 2\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "update rule")
+            pr_head = prc.resolve_head_sha(repo)
+            self.assertIsNotNone(pr_head)
+            _git(repo, "checkout", "main")
+
+            ctx = prc.build_review_context(
+                repo_root=repo,
+                mode="pr",
+                target="123",
+                pr_collector=lambda _r, _t, _to: (["app.py"], [], [], set(), "", pr_head),
+            )
+
+            self.assertIn("AGENTS.md", ctx.governance_docs)
+            self.assertEqual(ctx.governance_doc_contents.get("AGENTS.md"), "pr branch rule\n")
+            self.assertNotEqual(ctx.governance_doc_contents.get("AGENTS.md"), "main rule\n")
+
+            unavailable_ctx = prc.build_review_context(
+                repo_root=repo,
+                mode="pr",
+                target="123",
+                pr_collector=lambda _r, _t, _to: (["app.py"], [], [], set(), "", "f" * 40),
+            )
+            self.assertEqual(unavailable_ctx.governance_docs, [])
+            self.assertEqual(unavailable_ctx.governance_doc_contents, {})
+            self.assertTrue(any("規約文書を取得できません" in w for w in unavailable_ctx.warnings))
+
+    def test_ecr_35_external_symlinked_governance_doc_is_not_listed(self) -> None:
+        """ECR-35: リポジトリ外へリンクした規約文書を一覧と内容取得から除外する。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            outside = root / "outside"
+            repo = root / "repo"
+            outside.mkdir()
+            repo.mkdir()
+            (outside / "AGENTS.md").write_text("external rule\n", encoding="utf-8")
+            _init_git_repo(repo)
+            (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "init")
+            try:
+                os.symlink(outside / "AGENTS.md", repo / "AGENTS.md")
+            except (OSError, NotImplementedError) as exc:
+                self.skipTest(f"symlink を作成できない環境: {exc}")
+
+            ctx = prc.build_review_context(repo_root=repo, mode="working-tree", target="HEAD")
+            self.assertNotIn("AGENTS.md", ctx.governance_docs)
+            self.assertNotIn("AGENTS.md", ctx.governance_doc_contents)
+
+    def test_ecr_36_repo_executed_check_candidates_are_not_autorun(self) -> None:
+        """ECR-36: PR 内コードを起動し得る Cargo と npx 経由 tsc を自動実行しない。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_git_repo(repo)
+            (repo / "tsconfig.json").write_text("{}\n", encoding="utf-8")
+            (repo / "Cargo.toml").write_text('[package]\nname = "demo"\n', encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "init")
+
+            candidates = prc.detect_check_candidates(repo, which_fn=lambda _c: None)
+            by_name = {name: (cmd, auto) for name, cmd, auto in candidates}
+            self.assertFalse(by_name["TypeScript 型チェック"][1])
+            self.assertFalse(by_name["Rust コンパイル確認"][1])
+
+            def forbidden_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                raise AssertionError(f"executed unexpectedly: {cmd}")
+
+            results, _, _ = prc.execute_checks(
+                repo,
+                candidates,
+                which_fn=lambda _c: "/usr/bin/tool",
+                runner=forbidden_runner,
+            )
+            self.assertTrue(all(result.status == "SKIP" for result in results))
+            self.assertIn("実行ファイル", results[0].summary)
+            self.assertIn("build.rs", results[1].summary)
 
 
 if __name__ == "__main__":

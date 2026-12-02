@@ -50,7 +50,8 @@ PYTHONUTF8=1 PYTHONIOENCODING=utf-8 python <このスキルのディレクトリ
 
 プリフライト CLI は秘密情報検査の共通実装として、同一プラグイン内の `skills/devin-review-triage/scripts/decision_hygiene.py` を参照する。
 
-1. 出力の `governance_docs` に列挙された規約やセキュリティ文書（`REVIEW.md`、`AGENTS.md`、`SECURITY*.md`、`THREAT_MODEL.md`、`.devin/rules/*.md`、`.windsurf/rules/*.md`、`.cursor/rules/*.md`、`.agents/rules/*.md` など）を読み込み、プロジェクト固有の不変条件と除外ルールを適用する（プロジェクト規約が本スキルの一般基準に優先する）。
+1. 出力の `governance_doc_contents` に含まれる規約やセキュリティ文書（`REVIEW.md`、`AGENTS.md`、`SECURITY*.md`、`THREAT_MODEL.md`、`.devin/rules/*.md`、`.windsurf/rules/*.md`、`.cursor/rules/*.md`、`.agents/rules/*.md` など）を読み込み、プロジェクト固有の不変条件と除外ルールを適用する（プロジェクト規約が本スキルの一般基準に優先する）。
+   `governance_docs` は対応する文書パスの一覧であり、`--pr` で対象 head コミットをローカルから解決できない場合はローカル作業ツリーの規約へ代用せず、未取得である旨をレポートへ明記する。
 2. `excluded_generated`（`linguist-generated`）、`excluded_lockfiles`、`excluded_binaries`、`pure_renames`（`R100`）は詳細分析から除外し、依存関係変更は `changed_manifests` と差分サマリで確認する。
 3. `secret_findings` と `dangerous_api_hints` は一次ヒントとして受け取り、実コードで成立有無を裏取りする（プリフライト出力にシークレット実値は含まれない）。
 
@@ -58,7 +59,7 @@ PYTHONUTF8=1 PYTHONIOENCODING=utf-8 python <このスキルのディレクトリ
 
 リポジトリに既存の検証手段があり、副作用なく短時間で実行できる場合だけ check-only で実測結果を取得する。
 
-1. ホワイトリスト範囲（`tsc --noEmit --incremental`〔ビルド情報は一時ディレクトリ隔離〕、`cargo check --all-targets --locked --offline`、`go vet ./...`、`ruff check --no-fix --no-cache .`）を実行する場合は、`prepare_review_context.py` に `--run-checks` と必要に応じ `--timeout <sec>` を付与する（`mypy` は設定経由のプラグイン実行リスクを避けるため自動実行せず `SKIP` とし、`--pr` や `--base` で対象コミットと作業ツリーが一致しない場合も `SKIP` とする）。
+1. ホワイトリスト範囲（グローバルに解決される `tsc --noEmit --incremental`〔ビルド情報は一時ディレクトリ隔離〕、`go vet ./...`、`ruff check --no-fix --no-cache .`）を実行する場合は、`prepare_review_context.py` に `--run-checks` と必要に応じ `--timeout <sec>` を付与する（`mypy` は設定経由のプラグイン実行リスク、`cargo check` は build.rs や procedural macro の実行リスク、`npx` 経由の `tsc` は対象リポジトリ内実行ファイルの起動リスクを避けるため自動実行せず `SKIP` とし、`--pr` や `--base` で対象コミットと作業ツリーが一致しない場合も `SKIP` とする）。
 2. 追加で変更モジュール関連の単体テストを実行する場合は、副作用と外部通信のない範囲に絞り、実行前後で `git status --porcelain` を比較して作業ツリーが変化していないことを確認する。
 3. 環境未構築、依存未導入、副作用リスク、長時間実行が見込まれる項目は無理に実行せず `SKIP` と理由を記録する。
 4. `working_tree_dirty_after_checks` が `true` になった場合は非破壊制約の侵害疑いとして即座に警告を記録し、追加実行を止める。
