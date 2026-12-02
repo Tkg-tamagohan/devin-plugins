@@ -1266,5 +1266,49 @@ class TestPrepareReviewContext(unittest.TestCase):
             self.assertTrue(any("linguist-generated 除外を無効化" in w for w in ctx.warnings))
 
 
+    def test_ecr_45_deleted_governance_doc_is_not_hidden_by_generated_exclusion(self) -> None:
+        """ECR-45: 生成扱いの規約文書を削除しても実質レビュー対象へ残す。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_git_repo(repo)
+            (repo / ".gitattributes").write_text("REVIEW.md linguist-generated\n", encoding="utf-8")
+            (repo / "REVIEW.md").write_text("base rule\n", encoding="utf-8")
+            (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "init")
+            _git(repo, "checkout", "-b", "feat/delete-rule")
+            (repo / "REVIEW.md").unlink()
+            (repo / "app.py").write_text("x = 2\n", encoding="utf-8")
+            _git(repo, "add", "-A")
+            _git(repo, "commit", "-m", "delete rule")
+
+            ctx = prc.build_review_context(repo_root=repo, mode="base", target="main")
+
+            self.assertIn("REVIEW.md", ctx.substantive_files)
+            self.assertNotIn("REVIEW.md", ctx.excluded_generated)
+
+    def test_ecr_46_pure_rename_of_governance_doc_is_reviewed(self) -> None:
+        """ECR-46: 規約文書の内容不変リネームは R100 除外せず modified_renames で扱う。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_git_repo(repo)
+            (repo / "AGENTS.md").write_text("rule\n", encoding="utf-8")
+            (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "init")
+            _git(repo, "checkout", "-b", "feat/move-rule")
+            (repo / "docs").mkdir()
+            _git(repo, "mv", "AGENTS.md", "docs/guide.md")
+            (repo / "app.py").write_text("x = 2\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "move rule")
+
+            ctx = prc.build_review_context(repo_root=repo, mode="base", target="main")
+
+            self.assertEqual(ctx.pure_renames, [])
+            self.assertTrue(any(r.old_path == "AGENTS.md" and r.new_path == "docs/guide.md" for r in ctx.modified_renames))
+            self.assertIn("docs/guide.md", ctx.substantive_files)
+
+
 if __name__ == "__main__":
     unittest.main()

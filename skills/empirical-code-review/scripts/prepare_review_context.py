@@ -1544,6 +1544,21 @@ def build_review_context(
         | {r.new_path for r in modified_renames}
         | {r.old_path for r in modified_renames}
     )
+    governance_candidate_dirs = _candidate_dir_relpaths(all_changed_with_renames)
+    governance_review_paths = {
+        p for p in all_changed_with_renames if _is_governance_doc_path(p, governance_candidate_dirs)
+    }
+    governance_renames = [
+        r
+        for r in pure_renames
+        if _is_governance_doc_path(r.old_path, governance_candidate_dirs)
+        or _is_governance_doc_path(r.new_path, governance_candidate_dirs)
+    ]
+    if governance_renames:
+        governance_rename_ids = {id(r) for r in governance_renames}
+        pure_renames = [r for r in pure_renames if id(r) not in governance_rename_ids]
+        modified_renames.extend(governance_renames)
+    governance_required_paths = governance_review_paths | {r.new_path for r in governance_renames}
 
     # モードに応じた linguist-generated 属性参照先の決定
     if mode == "working-tree":
@@ -1612,12 +1627,13 @@ def build_review_context(
                 ]
     warnings.extend(governance_warnings)
 
-    governance_path_set = set(governance_docs)
-    generated_set -= governance_path_set
-    lockfile_set -= governance_path_set
-    binary_set -= governance_path_set
+    generated_set -= governance_required_paths
+    lockfile_set -= governance_required_paths
+    binary_set -= governance_required_paths
     excluded_all = generated_set | lockfile_set | binary_set
-    substantive_files = [p for p in all_changed if p not in excluded_all]
+    substantive_file_set = {p for p in all_changed if p not in excluded_all}
+    substantive_file_set.update(p for p in governance_required_paths if p not in excluded_all)
+    substantive_files = sorted(substantive_file_set)
 
     # 機密ファイルパス自体の変更検出（実値は読まない）
     secret_findings: list[SecretFinding] = []
