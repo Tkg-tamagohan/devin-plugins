@@ -44,6 +44,7 @@ frontmatter の `description` に合う状況のセッションでのみ本文�
 | `dev-server-foreground-shell` | Devin VM 上での開発サーバーの起動と維持 |
 | `devin-automations` | Devin Automations 運用の org 固有知見 — git 403 の公開経路フォールバック、自己 sleep、lite と net_policy、監査系の型 |
 | `devin-review-triage` | Devin Review やレビュー指摘の実物照合と反証確認による 5 区分トリアージ、PR 内再発防止策の引き継ぎ、統合 PR 運用 CLI、Decision 1 一次プリラベル、未解決スレッド整理、Devin Review 状態確認と事後検証の手順 |
+| `empirical-code-review` | 変更差分を Read-Only プリフライト CLI、非破壊検証、コード横断追跡と反証確認で精査し、構造化レビューレポートを作成する手順 |
 | `github-actions-ci` | GitHub Actions で必須チェックを壊さないジョブスキップ、権限とロック固定、リリース前後検証、定期監査を設計または監査する手順 |
 | `japanese-tech-writing` | 日本語技術文書の文章規範と機械検査リンター |
 | `output-format-escalation` | 説明や調査の成果物の出力形式の選択(制約付き文章、図、インタラクティブ HTML) |
@@ -82,7 +83,7 @@ skills/repo-drift-audit/child-prompts.md # 監査で子セッションへ渡す�
 新しく追加するときは、スキル `shared-skills:plugin-authoring` の手順に従う。
 `rules/register-to-devin-plugins.md` により、セッション中に再利用可能なルールやスキルを作成した Devin はこのリポジトリへの追加 PR を自動で作る。
 ルールやスキルの新規追加では `scripts/new_entry.py` が命名検査、テンプレートの複写、収録一覧への行追加、version バンプまでを担う(手順は `skills/plugin-authoring/SKILL.md`)。
-PR では CI(`plugin-checks`) がスロップリンターと生成スクリプトの回帰テスト、全 Markdown への文書リント(`.sloplintignore` 対象を除く `slop_lint.py --strict`、warn で失敗)、`check_plugin.py` による構造チェック(命名、frontmatter、「対象外」の有無、行数、README との同期、plugin.json の version 更新)を実行する。
+PR では CI(`plugin-checks`) がスロップリンター、生成スクリプト、レビュー関連 CLI の回帰テスト、全 Markdown への文書リント(`.sloplintignore` 対象を除く `slop_lint.py --strict`、warn で失敗)、`check_plugin.py` による構造チェック(命名、frontmatter、「対象外」の有無、行数、README との同期、plugin.json の version 更新)を実行する。
 
 ## インストール / 更新
 
