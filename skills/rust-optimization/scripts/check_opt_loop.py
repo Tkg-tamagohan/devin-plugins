@@ -26,7 +26,7 @@ from typing import Any, Sequence
 
 SCHEMA_VERSION = 1
 CLI_NAME = "check_opt_loop"
-CLI_VERSION = "0.13.1"
+CLI_VERSION = "0.13.2"
 CLI_KIND = "cli"
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[3]
@@ -430,9 +430,10 @@ def _write_state_json_atomic(state_path: Path, payload: dict[str, Any]) -> None:
             "safety_block",
             "PLUGIN_ROOT 配下への書き込みは禁止されています。",
         )
-    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     # 作成後も親階層にシンボリックリンクが混入していないか再確認する
     _check_safe_path(str(state_path), "--state-file", must_exist=False)
+    _validate_state_file_security(state_path)
 
     serialized = _strict_json_dumps(payload)
     tmp_path: Path | None = None

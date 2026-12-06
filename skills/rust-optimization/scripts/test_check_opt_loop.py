@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import tempfile
@@ -197,6 +198,51 @@ class PinOracleTest(unittest.TestCase):
         self.assertEqual(code, 2)
         result = json.loads(out)
         self.assertEqual(result["status"], "oracle_tampered")
+
+
+    @unittest.skipIf(os.name == "nt", "POSIX の umask とモード確認に依存する")
+    def test_default_state_parent_is_private_with_umask_0002(self) -> None:
+        src = self.root / "lib.rs"
+        src.write_text(SAMPLE_RUST_LF, encoding="utf-8")
+        cache_root = self.root / "cache-root"
+        old_umask = os.umask(0o002)
+        try:
+            with mock.patch.object(
+                check_opt_loop, "_default_state_root", return_value=cache_root
+            ):
+                code, out, err = _run_main(
+                    [
+                        "pin-oracle",
+                        "--mode",
+                        "pin",
+                        "--file",
+                        str(src),
+                        "--symbol",
+                        "v1_ref",
+                    ]
+                )
+        finally:
+            os.umask(old_umask)
+        self.assertEqual(code, 0, err)
+        state_file = Path(json.loads(out)["state_file"])
+        parent_mode = stat.S_IMODE(state_file.parent.stat().st_mode)
+        self.assertEqual(parent_mode & 0o077, 0)
+
+        with mock.patch.object(
+            check_opt_loop, "_default_state_root", return_value=cache_root
+        ):
+            code, _, err = _run_main(
+                [
+                    "pin-oracle",
+                    "--mode",
+                    "verify",
+                    "--file",
+                    str(src),
+                    "--symbol",
+                    "v1_ref",
+                ]
+            )
+        self.assertEqual(code, 0, err)
 
     def test_default_state_file_isolated_across_same_dir_files(self) -> None:
         file_a = self.root / "a.rs"
