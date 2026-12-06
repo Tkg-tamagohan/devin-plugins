@@ -52,6 +52,8 @@ frontmatter の `description` に合う状況のセッションでのみ本文�
 | `plugin-authoring` | このリポジトリへのルールやスキルの追加手順 |
 | `repo-drift-audit` | 文書やテスト資産とコードの乖離と手順の機械化余地の網羅監査 |
 | `requirements-definition` | 要件定義や仕様確定の進め方 |
+| `rust-optimization` | Rust コードの計測駆動パフォーマンス最適化、アロケーション削減、ビルド高速化、clippy 厳格化、参照オラクル固定の 2 段階検証ループ手順と補助 CLI |
+| `rust-release-distribution` | Rust アプリの安全なリリース配布、Ed25519 署名検証、2 段階鍵ローテーション、フェイルクローズ自己更新、Windows パッケージング罠、リリースランブックの設計手順 |
 | `systems-pre-pr-audit` | 常駐システムと複数モジュール境界における有界性、停止順、時間軸、原子性、認可とタイムアウト、非同期テスト同期の PR 前監査 |
 | `test-suite-pruning` | 既存テストスイートの不要テスト走査、履歴と仕様の裏取りに基づく削除、重複統合、孤立したテスト補助コード掃除の手順 |
 | `user-work-runbook` | ユーザーが手作業で行う運用の手順書作成 |
@@ -83,7 +85,7 @@ skills/repo-drift-audit/child-prompts.md # 監査で子セッションへ渡す�
 新しく追加するときは、スキル `shared-skills:plugin-authoring` の手順に従う。
 `rules/register-to-devin-plugins.md` により、セッション中に再利用可能なルールやスキルを作成した Devin はこのリポジトリへの追加 PR を自動で作る。
 ルールやスキルの新規追加では `scripts/new_entry.py` が命名検査、テンプレートの複写、収録一覧への行追加、version バンプまでを担う(手順は `skills/plugin-authoring/SKILL.md`)。
-PR では CI(`plugin-checks`) がスロップリンター、生成スクリプト、レビュー関連 CLI の回帰テスト、全 Markdown への文書リント(`.sloplintignore` 対象を除く `slop_lint.py --strict`、warn で失敗)、`check_plugin.py` による構造チェック(命名、frontmatter、「対象外」の有無、行数、README との同期、plugin.json の version 更新)を実行する。
+PR では CI(`plugin-checks`) がスロップリンター、生成スクリプト、レビュー関連 CLI、Rust 最適化補助 CLI の回帰テスト、全 Markdown への文書リント(`.sloplintignore` 対象を除く `slop_lint.py --strict`、warn で失敗)、`check_plugin.py` による構造チェック(命名、frontmatter、「対象外」の有無、行数、README との同期、plugin.json の version 更新)を実行する。
 
 ## インストール / 更新
 
