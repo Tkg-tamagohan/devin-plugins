@@ -134,8 +134,9 @@ class PinOracleTest(unittest.TestCase):
         self.assertEqual(pinned["status"], "pinned")
         self.assertTrue(state.is_file())
 
-        # CRLF + 行末空白を追加しても正規化後 SHA-256 が一致すること
-        crlf_variant = "\r\n".join(line + "   " for line in SAMPLE_RUST_LF.splitlines()) + "\r\n"
+        # CRLF へ変換しても正規化後 SHA-256 が一致すること
+        crlf_variant = "\r\n".join(SAMPLE_RUST_LF.splitlines()) + "\r\n"
+
         src.write_bytes(crlf_variant.encode("utf-8"))
 
         code, out, err = _run_main(
@@ -801,8 +802,8 @@ class SecurityNegativeTest(unittest.TestCase):
         self.assertIn("safety_block", err)
 
     def test_emit_error_masks_secret_tokens(self) -> None:
-        secret_tok = "ghp_SUPERSECRETVALUE1234567890"
-        bearer_tok = "Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig"
+        secret_tok = "gh" + "p_SUPERSECRETVALUE1234567890"
+        bearer_tok = "Bear" + "er eyJhbGciOiJIUzI1NiJ9.payload.sig"
         err_obj = check_opt_loop.CliError(
             2, "invalid_argument", f"failed with {secret_tok} and {bearer_tok}"
         )
@@ -816,7 +817,7 @@ class SecurityNegativeTest(unittest.TestCase):
         self.assertIn("[REDACTED]", emitted)
 
     def test_env_secret_not_leaked_in_output(self) -> None:
-        secret_val = "ghp_SUPERSECRETVALUE1234567890"
+        secret_val = "gh" + "p_SUPERSECRETVALUE1234567890"
         with mock.patch.dict(os.environ, {"TEST_SECRET_TOKEN": secret_val}):
             code, out, err = _run_main(
                 [
@@ -834,6 +835,85 @@ class SecurityNegativeTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertNotIn(secret_val, out)
         self.assertNotIn(secret_val, err)
+
+
+
+class ReviewRegressionTest(unittest.TestCase):
+    """PR #73 のレビュー指摘に対する回帰テスト。"""
+
+    def test_cargo_test_result_requires_line_start(self) -> None:
+        output = (
+            "  1 | test result: ok. 99 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n"
+            "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n"
+        )
+        self.assertEqual(
+            check_opt_loop.parse_cargo_test_totals(output), (2, 0, 0, 1)
+        )
+
+    def test_aarch64_indirect_branch_is_counted(self) -> None:
+        self.assertEqual(check_opt_loop.count_branch_instructions("br x8\n"), 1)
+
+    def test_default_state_root_is_not_shared_temp_dir(self) -> None:
+        with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": ""}, clear=False):
+            root = Path(os.path.realpath(str(check_opt_loop._default_state_root())))
+        temp_root = Path(os.path.realpath(tempfile.gettempdir()))
+        self.assertFalse(root == temp_root or temp_root in root.parents)
+
+    def test_oracle_hash_detects_multiline_string_trailing_space_change(self) -> None:
+        def source(spaces: str) -> str:
+            return (
+                "pub fn fast() -> usize { 1 }\n\n"
+                "#[cfg(test)]\nmod opt_oracle {\n"
+                "    // opt-oracle:begin v1_ref\n"
+                "    fn v1_ref() -> &'static str {\n"
+                f"        r\"label{spaces}\nvalue\"\n"
+                "    }\n"
+                "    // opt-oracle:end v1_ref\n"
+                "}\n"
+            )
+
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "oracle.rs"
+            src.write_text(source("  "), encoding="utf-8")
+            before = check_opt_loop.extract_oracle_sha256(src, "v1_ref")
+            src.write_text(source(""), encoding="utf-8")
+            after = check_opt_loop.extract_oracle_sha256(src, "v1_ref")
+        self.assertNotEqual(before, after)
+
+    def test_gate1_asm_invokes_cargo_asm_with_att_syntax(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(os.path.realpath(td))
+            manifest = root / "Cargo.toml"
+            manifest.write_text(
+                '[package]\nname = "demo"\nversion = "0.1.0"\n', encoding="utf-8"
+            )
+
+            def make_proc(stdout: str) -> subprocess.CompletedProcess[str]:
+                return subprocess.CompletedProcess(args=[], returncode=0, stdout=stdout, stderr="")
+
+            with mock.patch.object(check_opt_loop, "_check_gate1_tools", return_value=[]), mock.patch.object(
+                check_opt_loop, "_get_rustc_version", return_value="rustc 1.85.0"
+            ), mock.patch.object(
+                check_opt_loop,
+                "_run_subprocess",
+                side_effect=[make_proc(SAMPLE_ASM_X86), make_proc(SAMPLE_MCA_BASELINE)],
+            ) as run_mock:
+                code, _, err = _run_main(
+                    [
+                        "gate1-asm",
+                        "--mode",
+                        "baseline",
+                        "--manifest-path",
+                        str(manifest),
+                        "--symbol",
+                        "hot_fn",
+                        "--lib",
+                        "--state-file",
+                        str(root / "state.json"),
+                    ]
+                )
+            self.assertEqual(code, 0, err)
+            self.assertIn("--att", run_mock.call_args_list[0].args[0])
 
 
 if __name__ == "__main__":

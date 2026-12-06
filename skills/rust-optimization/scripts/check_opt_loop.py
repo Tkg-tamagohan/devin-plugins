@@ -26,7 +26,7 @@ from typing import Any, Sequence
 
 SCHEMA_VERSION = 1
 CLI_NAME = "check_opt_loop"
-CLI_VERSION = "0.13.0"
+CLI_VERSION = "0.13.1"
 CLI_KIND = "cli"
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[3]
@@ -36,14 +36,15 @@ MCPU_RE = re.compile(r"^[A-Za-z0-9_.][A-Za-z0-9_.-]*$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 X86_BRANCH_RE = re.compile(r"^j[a-z]+$")
-AARCH64_BRANCH_EXACT = frozenset({"b", "cbz", "cbnz", "tbz", "tbnz"})
+AARCH64_BRANCH_EXACT = frozenset({"b", "br", "cbz", "cbnz", "tbz", "tbnz"})
 
 MCA_INSTRUCTIONS_RE = re.compile(r"^\s*Instructions:\s*(\d+)\s*$", re.MULTILINE)
 MCA_RTHROUGHPUT_RE = re.compile(
     r"^\s*Block RThroughput:\s*([0-9]+(?:\.[0-9]+)?)\s*$", re.MULTILINE
 )
 CARGO_TEST_RESULT_RE = re.compile(
-    r"test result:\s+\w+\.\s+(\d+)\s+passed;\s+(\d+)\s+failed;\s+(\d+)\s+ignored;"
+    r"^test result:\s+\w+\.\s+(\d+)\s+passed;\s+(\d+)\s+failed;\s+(\d+)\s+ignored;",
+    re.MULTILINE,
 )
 
 SECRET_MASK_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -280,11 +281,98 @@ def _is_under_plugin_root(path: Path) -> bool:
     return False
 
 
+def _default_state_root() -> Path:
+    if os.name == "nt":
+        base = os.environ.get("LOCALAPPDATA")
+        if base:
+            return Path(os.path.realpath(base)) / "shared-skills-rust-opt-loop"
+        return Path.home() / "AppData" / "Local" / "shared-skills-rust-opt-loop"
+    base = os.environ.get("XDG_CACHE_HOME")
+    if base:
+        return Path(os.path.realpath(base)) / "shared-skills-rust-opt-loop"
+    return Path.home() / ".cache" / "shared-skills-rust-opt-loop"
+
+
+def _validate_private_state_root(root: Path, *, create: bool) -> None:
+    if not root.exists():
+        if not create:
+            return
+        try:
+            root.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise CliError(
+                EXIT_INTERNAL_OR_SAFETY,
+                "state_write_failed",
+                f"状態ディレクトリの作成に失敗しました: {exc}",
+            ) from exc
+    if os.name == "nt" or not hasattr(os, "getuid"):
+        return
+    try:
+        st = root.stat()
+    except OSError as exc:
+        raise CliError(
+            EXIT_INTERNAL_OR_SAFETY,
+            "safety_block",
+            f"状態ディレクトリの確認に失敗しました: {exc}",
+        ) from exc
+    if st.st_uid != os.getuid():
+        raise CliError(
+            EXIT_INTERNAL_OR_SAFETY,
+            "safety_block",
+            "状態ディレクトリの所有者が現在ユーザーではありません。",
+        )
+    if create:
+        try:
+            os.chmod(root, 0o700)
+        except OSError as exc:
+            raise CliError(
+                EXIT_INTERNAL_OR_SAFETY,
+                "safety_block",
+                f"状態ディレクトリのアクセス権を限定できませんでした: {exc}",
+            ) from exc
+        st = root.stat()
+    if stat.S_IMODE(st.st_mode) & 0o077:
+        raise CliError(
+            EXIT_INTERNAL_OR_SAFETY,
+            "safety_block",
+            "状態ディレクトリがグループまたは他ユーザーからアクセス可能です。",
+        )
+
+
+def _validate_state_file_security(state_path: Path) -> None:
+    if os.name == "nt" or not hasattr(os, "getuid"):
+        return
+    for candidate in (state_path, state_path.parent):
+        if not os.path.lexists(candidate):
+            continue
+        try:
+            st = candidate.stat()
+        except OSError as exc:
+            raise CliError(
+                EXIT_INTERNAL_OR_SAFETY,
+                "safety_block",
+                f"状態ファイルまたは親ディレクトリの確認に失敗しました: {exc}",
+            ) from exc
+        if st.st_uid != os.getuid():
+            raise CliError(
+                EXIT_INTERNAL_OR_SAFETY,
+                "safety_block",
+                "状態ファイルまたは親ディレクトリの所有者が現在ユーザーではありません。",
+                {"flag": "--state-file"},
+            )
+        if stat.S_IMODE(st.st_mode) & (stat.S_IWGRP | stat.S_IWOTH):
+            raise CliError(
+                EXIT_INTERNAL_OR_SAFETY,
+                "safety_block",
+                "状態ファイルまたは親ディレクトリがグループまたは他ユーザーから書き込み可能です。",
+                {"flag": "--state-file"},
+            )
+
+
 def _default_state_file(scope_key: str, symbol: str) -> Path:
     repo_hash = hashlib.sha256(scope_key.encode("utf-8")).hexdigest()[:16]
     sym_hash = hashlib.sha256(symbol.encode("utf-8")).hexdigest()[:16]
-    temp_root = Path(os.path.realpath(tempfile.gettempdir()))
-    return temp_root / "shared-skills-rust-opt-loop" / repo_hash / f"{sym_hash}.json"
+    return _default_state_root() / repo_hash / f"{sym_hash}.json"
 
 
 def _resolve_state_file(
@@ -297,9 +385,13 @@ def _resolve_state_file(
     if raw_state_file is not None:
         state_path = _check_safe_path(raw_state_file, "--state-file", must_exist=False)
     else:
+        state_root = _default_state_root()
+        _check_safe_path(str(state_root), "--state-file", must_exist=False)
+        _validate_private_state_root(state_root, create=for_write)
         state_path = _default_state_file(scope_key, symbol)
         state_path = _check_safe_path(str(state_path), "--state-file", must_exist=False)
 
+    _validate_state_file_security(state_path)
     if for_write and _is_under_plugin_root(state_path):
         raise CliError(
             EXIT_INTERNAL_OR_SAFETY,
@@ -384,7 +476,7 @@ def extract_oracle_sha256(file_path: Path, symbol: str) -> str:
         ) from exc
 
     normalized = raw.replace("\r\n", "\n").replace("\r", "\n")
-    lines = [line.rstrip(" \t") for line in normalized.split("\n")]
+    lines = normalized.split("\n")
 
     begin_marker = f"// opt-oracle:begin {symbol}"
     end_marker = f"// opt-oracle:end {symbol}"
@@ -727,6 +819,7 @@ def _handle_gate1_asm(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         "--manifest-path",
         str(manifest_path),
         "--release",
+        "--att",
     ]
     if package:
         asm_cmd.extend(["--package", package])
